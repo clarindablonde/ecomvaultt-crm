@@ -4,7 +4,23 @@ import React, { useState, useEffect } from 'react';
 import { addDoc, collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { getFirebaseDb } from '@/lib/firebase/client';
 import { snapshotToArray } from '@/lib/firebase/firestore';
-import { Product } from '@/types/database';
+import {
+  checkDuplicatePaymentRef,
+  checkPossibleDuplicateOrder,
+  getCompanySettings,
+  reserveOrderStock,
+} from '@/lib/firebase/operations';
+import { useAuth } from '@/context/AuthContext';
+import {
+  ChannelType,
+  CompanySettings,
+  DEFAULT_COMPANY_SETTINGS,
+  OrderItem,
+  PaymentMethod,
+  Product,
+  Warehouse,
+} from '@/types/database';
+import { Plus, Trash2, X } from 'lucide-react';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -12,42 +28,115 @@ interface CreateOrderModalProps {
   onOrderCreated: () => void;
 }
 
+interface DraftLine {
+  product_id: string;
+  quantity: number;
+}
+
 export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrderModalProps) {
+  const { profile } = useAuth();
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [deliveryCity, setDeliveryCity] = useState('Lagos');
-  const [channel, setChannel] = useState<'whatsapp' | 'instagram' | 'facebook' | 'tiktok'>('whatsapp');
-  const [selectedProduct, setSelectedProduct] = useState('');
-  const [quantity, setQuantity] = useState(1);
+  const [channel, setChannel] = useState<ChannelType>('whatsapp');
+  const [warehouseId, setWarehouseId] = useState('');
+  const [lines, setLines] = useState<DraftLine[]>([{ product_id: '', quantity: 1 }]);
+  const [discountAmount, setDiscountAmount] = useState(0);
   const [deliveryFee, setDeliveryFee] = useState(2500);
-  const [paymentMethod, setPaymentMethod] = useState<'cod_cash' | 'cod_transfer' | 'prepaid_bank_transfer'>('cod_cash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod_cash');
+  const [amountPaid, setAmountPaid] = useState(0);
+  const [paymentReference, setPaymentReference] = useState('');
   const [timeWindow, setTimeWindow] = useState('Morning (8:00 AM - 12:00 PM)');
+  const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [settings, setSettings] = useState<CompanySettings>(DEFAULT_COMPANY_SETTINGS);
 
   useEffect(() => {
-    async function loadProducts() {
+    async function loadFormData() {
       const db = getFirebaseDb();
-      const snap = await getDocs(collection(db, 'products'));
-      const data = snapshotToArray<Product>(snap);
-      if (data.length > 0) {
-        setProducts(data);
-        setSelectedProduct(data[0].id);
+      const [prodSnap, whSnap, cfg] = await Promise.all([
+        getDocs(collection(db, 'products')),
+        getDocs(collection(db, 'warehouses')),
+        getCompanySettings(),
+      ]);
+
+      const activeProds = snapshotToArray<Product>(prodSnap).filter((p) => !p.is_deleted);
+      const activeWhs = snapshotToArray<Warehouse>(whSnap).filter((w) => w.is_active !== false);
+
+      setProducts(activeProds);
+      setWarehouses(activeWhs);
+      setSettings(cfg);
+      setDeliveryFee(Number(cfg.default_delivery_fee) || 2500);
+
+      if (activeProds.length > 0) {
+        setLines([{ product_id: activeProds[0].id, quantity: 1 }]);
+      }
+      if (activeWhs.length > 0) {
+        setWarehouseId(activeWhs[0].id);
+        if ((activeWhs[0].delivery_fee_per_order ?? 0) > 0) {
+          setDeliveryFee(Number(activeWhs[0].delivery_fee_per_order));
+        }
       }
     }
+
     if (isOpen) {
-      loadProducts();
+      setErrorMsg(null);
+      setAmountPaid(0);
+      setPaymentReference('');
+      setDiscountAmount(0);
+      setNotes('');
+      loadFormData();
     }
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const chosenProduct = products.find((p) => p.id === selectedProduct);
-  const subtotal = chosenProduct ? chosenProduct.selling_price * quantity : 0;
-  const totalAmount = subtotal + Number(deliveryFee);
+  const curr = settings.currency_symbol || '₦';
+
+  const resolvedItems: OrderItem[] = lines
+    .map((line) => {
+      const prod = products.find((p) => p.id === line.product_id);
+      if (!prod || line.quantity <= 0) return null;
+      const unitPrice = Number(prod.selling_price) || 0;
+      return {
+        product_id: prod.id,
+        product_title: prod.title,
+        product_sku: prod.sku,
+        quantity: line.quantity,
+        unit_price: unitPrice,
+        total_price: unitPrice * line.quantity,
+      } as OrderItem;
+    })
+    .filter((x): x is OrderItem => x !== null);
+
+  const subtotal = resolvedItems.reduce((sum, item) => sum + item.total_price, 0);
+  const totalAmount = Math.max(0, subtotal - Number(discountAmount || 0) + Number(deliveryFee || 0));
+  const balanceDue = Math.max(0, totalAmount - Number(amountPaid || 0));
+
+  const addLine = () => {
+    setLines((prev) => [...prev, { product_id: products[0]?.id || '', quantity: 1 }]);
+  };
+
+  const removeLine = (index: number) => {
+    setLines((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
+  };
+
+  const updateLine = (index: number, patch: Partial<DraftLine>) => {
+    setLines((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+  };
+
+  const handleWarehouseChange = (nextWhId: string) => {
+    setWarehouseId(nextWhId);
+    const wh = warehouses.find((w) => w.id === nextWhId);
+    if (wh && (wh.delivery_fee_per_order ?? 0) > 0) {
+      setDeliveryFee(Number(wh.delivery_fee_per_order));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,10 +144,29 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
     setErrorMsg(null);
 
     try {
+      if (resolvedItems.length === 0) {
+        throw new Error('Add at least one valid product to the order.');
+      }
+
+      // Guard against duplicate Transaction ID / Payment Reference
+      if (paymentReference.trim()) {
+        const existingCode = await checkDuplicatePaymentRef(paymentReference.trim());
+        if (existingCode) {
+          throw new Error(
+            `Duplicate payment reference! "${paymentReference.trim()}" was already recorded on order ${existingCode}.`
+          );
+        }
+      }
+
+      // Reserve stock at selected warehouse / agent (respects allow_negative_stock)
+      if (warehouseId) {
+        await reserveOrderStock(warehouseId, resolvedItems, settings.allow_negative_stock);
+      }
+
       const db = getFirebaseDb();
       const now = new Date().toISOString();
 
-      // 1. Create or retrieve customer
+      // 1. Create or retrieve customer by phone number
       let customerId: string;
       const cleanPhone = phone.trim();
 
@@ -86,44 +194,103 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
         customerId = newCustRef.id;
       }
 
-      // 2. Generate Order Code
-      const orderCode = `EV-${Math.floor(1000 + Math.random() * 9000)}`;
+      // 2. Check possible duplicate order within 48 hours
+      const possibleDuplicate = await checkPossibleDuplicateOrder(customerId, totalAmount);
 
-      // 3. Default to Lagos Warehouse for now
-      const warehouseId = '11111111-1111-1111-1111-111111111101';
+      // 3. Generate Order Code with persistent prefix
+      const prefix = settings.order_prefix || 'CB-';
+      const orderCode = `${prefix}${Math.floor(1000 + Math.random() * 9000)}`;
+
+      const paidNum = Math.max(0, Number(amountPaid) || 0);
+      const paymentStatus =
+        paidNum >= totalAmount && totalAmount > 0
+          ? 'transferred_to_bank'
+          : paidNum > 0
+          ? 'partial'
+          : 'pending';
+
+      const payments =
+        paidNum > 0
+          ? [
+              {
+                id: `pay-${Date.now()}`,
+                amount: paidNum,
+                method: paymentMethod,
+                reference: paymentReference.trim() || undefined,
+                recorded_by: profile?.full_name || 'Staff',
+                recorded_at: now,
+                note: 'Upfront payment recorded at order creation',
+              },
+            ]
+          : [];
+
+      const history = [
+        {
+          action: 'order_created',
+          details: `Order ${orderCode} created (${resolvedItems.length} item${resolvedItems.length > 1 ? 's' : ''})`,
+          by: profile?.full_name || 'Staff',
+          at: now,
+        },
+        ...(paidNum > 0
+          ? [
+              {
+                action: 'payment_recorded',
+                details: `Upfront payment of ${curr}${paidNum.toLocaleString()} recorded${paymentReference.trim() ? ` (Ref: ${paymentReference.trim()})` : ''}`,
+                by: profile?.full_name || 'Staff',
+                at: now,
+              },
+            ]
+          : []),
+      ];
 
       // 4. Create the Order
       const newOrderRef = await addDoc(collection(db, 'orders'), {
         order_code: orderCode,
         customer_id: customerId,
-        warehouse_id: warehouseId,
+        assigned_rep_id: profile?.id || '',
+        assigned_rep_name: profile?.full_name || 'Staff',
+        warehouse_id: warehouseId || '',
         status: 'awaiting_dispatch',
         payment_method: paymentMethod,
-        payment_status: 'pending',
-        subtotal: subtotal,
-        discount_amount: 0,
-        delivery_fee: Number(deliveryFee),
+        payment_status: paymentStatus,
+        source_channel: channel,
+        subtotal,
+        discount_amount: Number(discountAmount) || 0,
+        delivery_fee: Number(deliveryFee) || 0,
         total_amount: totalAmount,
+        amount_paid: paidNum,
+        balance_due: balanceDue,
+        payment_reference: paymentReference.trim() || '',
+        payments,
+        items: resolvedItems,
+        history,
+        stock_reserved: Boolean(warehouseId),
+        stock_deducted: false,
+        possible_duplicate: possibleDuplicate,
         delivery_address: deliveryAddress.trim(),
         delivery_city: deliveryCity,
         delivery_state: deliveryCity,
         delivery_time_window: timeWindow,
+        notes: notes.trim(),
         created_at: now,
         updated_at: now,
       });
 
-      // 5. Create Order Item
-      if (chosenProduct) {
-        await addDoc(collection(db, 'order_items'), {
-          order_id: newOrderRef.id,
-          product_id: chosenProduct.id,
-          quantity: quantity,
-          unit_price: chosenProduct.selling_price,
-          total_price: subtotal,
-          created_at: now,
-        });
-      }
+      // 5. Also write normalized `order_items` records for reporting
+      await Promise.all(
+        resolvedItems.map((it) =>
+          addDoc(collection(db, 'order_items'), {
+            ...it,
+            order_id: newOrderRef.id,
+            created_at: now,
+          })
+        )
+      );
 
+      // Reset customer fields
+      setCustomerName('');
+      setPhone('');
+      setDeliveryAddress('');
       onOrderCreated();
       onClose();
     } catch (err: any) {
@@ -139,7 +306,7 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.45)',
+        backgroundColor: 'rgba(15, 23, 42, 0.5)',
         backdropFilter: 'blur(6px)',
         zIndex: 100,
         display: 'grid',
@@ -151,8 +318,8 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
         className="card modal-card"
         style={{
           width: '100%',
-          maxWidth: '560px',
-          maxHeight: '90vh',
+          maxWidth: '640px',
+          maxHeight: '92vh',
           overflowY: 'auto',
           background: 'var(--card)',
           border: '1px solid var(--border)',
@@ -160,26 +327,15 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
           boxShadow: 'var(--shadow-xl)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <div>
-            <h2 style={{ fontSize: '18px', fontWeight: 800 }}>＋ Book New Order</h2>
-            <p style={{ color: 'var(--t3)', fontSize: '12.5px' }}>
-              Create an order from customer chat and send straight to dispatch
+            <h2 style={{ fontSize: '18px', fontWeight: 800 }}>＋ Create New Order</h2>
+            <p style={{ color: 'var(--t3)', fontSize: '12px' }}>
+              Multi-item order entry with automatic stock reservation & duplicate payment protection
             </p>
           </div>
-          <button
-            onClick={onClose}
-            style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '8px',
-              border: '1px solid var(--border)',
-              display: 'grid',
-              placeItems: 'center',
-              color: 'var(--t2)',
-            }}
-          >
-            ✕
+          <button className="icon-btn" onClick={onClose}>
+            <X size={16} />
           </button>
         </div>
 
@@ -192,7 +348,7 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
               border: '1px solid rgba(239,68,68,.3)',
               color: 'var(--red)',
               fontSize: '12px',
-              marginBottom: '16px',
+              marginBottom: '14px',
             }}
           >
             {errorMsg}
@@ -224,34 +380,47 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
             </div>
           </div>
 
-          {/* Acquisition Channel */}
-          <div className="field">
-            <label>Customer Source Channel</label>
-            <div className="channel-selector-grid">
-              {(['whatsapp', 'instagram', 'facebook', 'tiktok'] as const).map((ch) => (
-                <button
-                  key={ch}
-                  type="button"
-                  onClick={() => setChannel(ch)}
-                  style={{
-                    padding: '8px',
-                    borderRadius: '8px',
-                    fontSize: '11.5px',
-                    textTransform: 'capitalize',
-                    border: channel === ch ? '1px solid var(--blue)' : '1px solid var(--border)',
-                    background: channel === ch ? 'var(--blue-dim)' : 'var(--bg2)',
-                    color: channel === ch ? '#fff' : 'var(--t3)',
-                    fontWeight: 600,
-                  }}
-                >
-                  {ch}
-                </button>
-              ))}
+          {/* Source & Fulfillment Location */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div className="field">
+              <label>Order Source</label>
+              <select
+                className="inp"
+                value={channel}
+                onChange={(e) => setChannel(e.target.value as ChannelType)}
+              >
+                <option value="whatsapp">WhatsApp</option>
+                <option value="instagram">Instagram</option>
+                <option value="facebook">Facebook</option>
+                <option value="tiktok">TikTok</option>
+                <option value="website_form">Website Form</option>
+                <option value="phone">Phone Call</option>
+                <option value="walk_in">Walk-in</option>
+                <option value="referral">Referral</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>Fulfillment Warehouse / Delivery Agent</label>
+              <select
+                className="inp"
+                value={warehouseId}
+                onChange={(e) => handleWarehouseChange(e.target.value)}
+              >
+                {warehouses.length === 0 ? (
+                  <option value="">No warehouse/agent configured yet</option>
+                ) : (
+                  warehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} ({w.location_type === 'delivery_agent' ? 'Agent' : 'Warehouse'})
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
           </div>
 
           {/* Delivery Address & City */}
-          <div className="form-grid-2 form-grid-2-1" style={{ gap: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
             <div className="field">
               <label>Delivery Address</label>
               <input
@@ -263,83 +432,171 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
               />
             </div>
             <div className="field">
-              <label>Destination City</label>
-              <select
+              <label>City / State</label>
+              <input
                 className="inp"
                 value={deliveryCity}
                 onChange={(e) => setDeliveryCity(e.target.value)}
-              >
-                <option value="Lagos">Lagos</option>
-                <option value="Abuja">Abuja</option>
-                <option value="Port Harcourt">Port Harcourt</option>
-                <option value="Kano">Kano</option>
-                <option value="Accra">Accra (GH)</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Product Selection */}
-          <div className="form-grid-2 form-grid-3-1" style={{ gap: '12px' }}>
-            <div className="field">
-              <label>Product</label>
-              <select
-                className="inp"
-                value={selectedProduct}
-                onChange={(e) => setSelectedProduct(e.target.value)}
-              >
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} — ₦{Number(p.selling_price).toLocaleString()}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>Quantity</label>
-              <input
-                className="inp"
-                type="number"
-                min="1"
-                value={quantity}
-                onChange={(e) => setQuantity(Number(e.target.value))}
+                placeholder="Lagos"
               />
             </div>
           </div>
 
-          {/* Payment & Delivery Fee */}
-          <div className="form-grid-2" style={{ gap: '12px' }}>
+          {/* Multi-Item Product Lines */}
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: '10px',
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <b style={{ fontSize: '12.5px', color: 'var(--t1)' }}>Order Line Items ({lines.length})</b>
+              <button
+                type="button"
+                className="btn btn-sec btn-sm"
+                onClick={addLine}
+                disabled={products.length === 0}
+              >
+                <Plus size={12} /> Add Product
+              </button>
+            </div>
+
+            {products.length === 0 ? (
+              <div style={{ fontSize: '12px', color: 'var(--gold)' }}>
+                No products found. Add products under the <b>Products</b> module first.
+              </div>
+            ) : (
+              lines.map((line, idx) => (
+                <div
+                  key={idx}
+                  style={{ display: 'grid', gridTemplateColumns: '1fr 80px 34px', gap: '8px', alignItems: 'center' }}
+                >
+                  <select
+                    className="inp"
+                    value={line.product_id}
+                    onChange={(e) => updateLine(idx, { product_id: e.target.value })}
+                  >
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title} — {curr}
+                        {Number(p.selling_price).toLocaleString()}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className="inp mono"
+                    type="number"
+                    min="1"
+                    value={line.quantity}
+                    onChange={(e) => updateLine(idx, { quantity: Math.max(1, Number(e.target.value) || 1) })}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => removeLine(idx)}
+                    disabled={lines.length === 1}
+                    title="Remove item"
+                  >
+                    <Trash2 size={14} color="var(--red)" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Discount, Delivery Fee, Payment Method */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
+            <div className="field">
+              <label>Discount ({curr})</label>
+              <input
+                className="inp mono"
+                type="number"
+                min="0"
+                value={discountAmount}
+                onChange={(e) => setDiscountAmount(Math.max(0, Number(e.target.value) || 0))}
+              />
+            </div>
+            <div className="field">
+              <label>Delivery Fee ({curr})</label>
+              <input
+                className="inp mono"
+                type="number"
+                min="0"
+                value={deliveryFee}
+                onChange={(e) => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
+              />
+            </div>
             <div className="field">
               <label>Payment Terms</label>
               <select
                 className="inp"
                 value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as any)}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
               >
-                <option value="cod_cash">Cash On Delivery (COD)</option>
-                <option value="cod_transfer">Transfer On Delivery</option>
+                <option value="cod_cash">Pay on Delivery (Cash)</option>
+                <option value="cod_transfer">Transfer on Delivery</option>
                 <option value="prepaid_bank_transfer">Prepaid Bank Transfer</option>
+                <option value="prepaid_paystack">Paystack (Online)</option>
+                <option value="pos">POS / Card</option>
               </select>
             </div>
+          </div>
+
+          {/* Upfront Payment & Duplicate Reference Guard */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
             <div className="field">
-              <label>Delivery Fee (₦)</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label>Upfront Amount Paid ({curr})</label>
+                <button
+                  type="button"
+                  onClick={() => setAmountPaid(totalAmount)}
+                  style={{ fontSize: '11px', color: 'var(--blue)', fontWeight: 600 }}
+                >
+                  Paid in full
+                </button>
+              </div>
               <input
-                className="inp"
+                className="inp mono"
                 type="number"
-                value={deliveryFee}
-                onChange={(e) => setDeliveryFee(Number(e.target.value))}
+                min="0"
+                value={amountPaid}
+                onChange={(e) => setAmountPaid(Math.max(0, Number(e.target.value) || 0))}
+              />
+            </div>
+            <div className="field">
+              <label>Transaction / Payment Ref (Duplicate Guard)</label>
+              <input
+                className="inp mono"
+                value={paymentReference}
+                onChange={(e) => setPaymentReference(e.target.value)}
+                placeholder="Optional bank session / Paystack ref"
               />
             </div>
           </div>
 
-          {/* Time Window */}
-          <div className="field">
-            <label>Preferred Delivery Window</label>
-            <input
-              className="inp"
-              value={timeWindow}
-              onChange={(e) => setTimeWindow(e.target.value)}
-              placeholder="e.g. 8:00 AM - 10:00 AM"
-            />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div className="field">
+              <label>Preferred Delivery Window</label>
+              <input
+                className="inp"
+                value={timeWindow}
+                onChange={(e) => setTimeWindow(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Order Notes (Optional)</label>
+              <input
+                className="inp"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Landmark or special instruction"
+              />
+            </div>
           </div>
 
           {/* Summary Banner */}
@@ -347,25 +604,26 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
             style={{
               padding: '12px 16px',
               borderRadius: '12px',
-              background: 'var(--bg2)',
+              background: 'var(--bg-subtle)',
               border: '1px solid var(--border)',
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              marginTop: '4px',
             }}
           >
             <div>
-              <span style={{ fontSize: '11px', color: 'var(--t3)', textTransform: 'uppercase' }}>Total Due</span>
-              <div style={{ fontSize: '18px', fontWeight: 800, fontFamily: 'var(--mono)', color: 'var(--green)' }}>
-                ₦{totalAmount.toLocaleString()}
+              <span style={{ fontSize: '11px', color: 'var(--t3)', textTransform: 'uppercase' }}>
+                Total Payable {amountPaid > 0 ? `· Balance Due: ${curr}${balanceDue.toLocaleString()}` : ''}
+              </span>
+              <div style={{ fontSize: '19px', fontWeight: 800, fontFamily: 'var(--mono)', color: 'var(--green)' }}>
+                {curr}
+                {totalAmount.toLocaleString()}
               </div>
             </div>
             <span className="badge b-gold">Awaiting Dispatch</span>
           </div>
 
-          {/* Submit Action */}
-          <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
+          <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
             <button
               type="button"
               className="btn btn-ghost"
@@ -377,10 +635,10 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
             <button
               type="submit"
               className="btn btn-pri"
-              disabled={loading}
+              disabled={loading || products.length === 0}
               style={{ flex: 2, justifyContent: 'center' }}
             >
-              {loading ? 'Creating Order...' : 'Confirm & Send to Dispatch →'}
+              {loading ? 'Reserving Stock & Saving…' : 'Confirm Order & Reserve Stock →'}
             </button>
           </div>
         </form>

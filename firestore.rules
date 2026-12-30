@@ -11,30 +11,48 @@ service cloud.firestore {
         get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'super_admin';
     }
 
-    // Staff profiles: all authenticated staff can read; only Super Admin or the user themselves can write
+    // Staff profiles
     match /profiles/{userId} {
       allow read: if isSignedIn();
       allow create, delete: if isSuperAdmin();
       allow update: if isSuperAdmin() || (isSignedIn() && request.auth.uid == userId);
     }
 
-    // Core catalog & infrastructure
+    // Persistent Company & Invoice Settings
+    match /settings/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // Core catalog, categories & locations (warehouses + delivery agents)
     match /warehouses/{docId} {
-      allow read: if isSignedIn();
-      allow write: if isSuperAdmin();
-    }
-
-    match /products/{docId} {
-      allow read: if isSignedIn();
-      allow write: if isSuperAdmin();
-    }
-
-    match /inventory/{docId} {
       allow read: if isSignedIn();
       allow write: if isSignedIn();
     }
 
+    match /products/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+
+    match /product_categories/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // Inventory & Stock Ledger
+    match /inventory/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
     match /inventory_intakes/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /stock_transfers/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /stock_adjustments/{docId} {
       allow read, write: if isSignedIn();
     }
 
@@ -56,6 +74,10 @@ service cloud.firestore {
     }
 
     match /order_items/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /deleted_orders/{docId} {
       allow read, write: if isSignedIn();
     }
 

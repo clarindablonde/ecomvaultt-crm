@@ -9,8 +9,22 @@ import {
   syncCustomerMetricsOnOrderDelivered,
   toLookupMap,
 } from '@/lib/firebase/firestore';
-import { Customer, Order, OrderStatus } from '@/types/database';
+import {
+  getCompanySettings,
+  printOrderReceipt,
+  syncOrderStockOnStatusChange,
+} from '@/lib/firebase/operations';
+import {
+  CompanySettings,
+  Customer,
+  DEFAULT_COMPANY_SETTINGS,
+  Order,
+  OrderStatus,
+  Warehouse,
+} from '@/types/database';
 import { CreateOrderModal } from './CreateOrderModal';
+import { OrderDetailModal } from './OrderDetailModal';
+import { useAuth } from '@/context/AuthContext';
 import {
   ShoppingBag,
   Plus,
@@ -25,10 +39,16 @@ import {
   MapPin,
   Phone,
   Search,
+  Eye,
+  Printer,
+  AlertTriangle,
 } from 'lucide-react';
 
 export function OrdersView() {
+  const { profile } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
+  const [settings, setSettings] = useState<CompanySettings>(DEFAULT_COMPANY_SETTINGS);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'all' | 'kanban'>('kanban');
   const [filterCity, setFilterCity] = useState('all');
@@ -40,12 +60,15 @@ export function OrdersView() {
   };
 
   useEffect(() => {
+    getCompanySettings().then(setSettings);
+
     const db = getFirebaseDb();
     let latestOrders: Order[] = [];
     let latestCustomers: Customer[] = [];
+    let latestWarehouses: Warehouse[] = [];
 
     const syncJoined = () => {
-      setOrders(enrichOrders(latestOrders, toLookupMap(latestCustomers)));
+      setOrders(enrichOrders(latestOrders, toLookupMap(latestCustomers), toLookupMap(latestWarehouses)));
     };
 
     const unsubOrders = onSnapshot(
@@ -70,9 +93,19 @@ export function OrdersView() {
       (err) => console.error('Error loading customers for orders:', err)
     );
 
+    const unsubWarehouses = onSnapshot(
+      collection(db, 'warehouses'),
+      (snap) => {
+        latestWarehouses = snapshotToArray<Warehouse>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error loading warehouses for orders:', err)
+    );
+
     return () => {
       unsubOrders();
       unsubCustomers();
+      unsubWarehouses();
     };
   }, []);
 
@@ -86,9 +119,28 @@ export function OrdersView() {
 
     try {
       const db = getFirebaseDb();
+      const now = new Date().toISOString();
+
+      let stockFlags: { stock_reserved?: boolean; stock_deducted?: boolean } = {};
+      if (existingOrder) {
+        stockFlags = await syncOrderStockOnStatusChange(existingOrder, newStatus);
+      }
+
+      const nextHistory = [
+        ...(existingOrder?.history || []),
+        {
+          action: 'status_changed',
+          details: `Status moved to ${newStatus.replace(/_/g, ' ')}`,
+          by: profile?.full_name || 'Staff',
+          at: now,
+        },
+      ];
+
       await updateDoc(doc(db, 'orders', orderId), {
         status: newStatus,
-        updated_at: new Date().toISOString(),
+        ...stockFlags,
+        history: nextHistory,
+        updated_at: now,
       });
 
       if (existingOrder) {
@@ -98,6 +150,8 @@ export function OrdersView() {
       console.error('Update error:', err);
     }
   };
+
+  const selectedOrder = selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null;
 
   const filteredOrders = orders.filter((o) => {
     const matchesCity =
@@ -277,7 +331,15 @@ export function OrdersView() {
               awaitingDispatch.map((o) => (
                 <div key={o.id} className="card" style={{ marginBottom: '12px', padding: '14px', background: 'var(--card)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <b className="mono" style={{ color: 'var(--blue)', fontSize: '13.5px' }}>{o.order_code}</b>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderId(o.id)}
+                      className="mono"
+                      style={{ color: 'var(--blue)', fontSize: '13.5px', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <span>{o.order_code}</span>
+                      {o.possible_duplicate && <AlertTriangle size={12} color="var(--gold)" />}
+                    </button>
                     <span className="mono" style={{ fontWeight: 700, fontSize: '14px' }}>₦{Number(o.total_amount).toLocaleString()}</span>
                   </div>
 
@@ -328,7 +390,14 @@ export function OrdersView() {
               outForDelivery.map((o) => (
                 <div key={o.id} className="card" style={{ marginBottom: '12px', padding: '14px', background: 'var(--card)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <b className="mono" style={{ color: 'var(--gold)', fontSize: '13.5px' }}>{o.order_code}</b>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderId(o.id)}
+                      className="mono"
+                      style={{ color: 'var(--gold)', fontSize: '13.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      {o.order_code}
+                    </button>
                     <span className="mono" style={{ fontWeight: 700, fontSize: '14px' }}>₦{Number(o.total_amount).toLocaleString()}</span>
                   </div>
 
@@ -387,7 +456,14 @@ export function OrdersView() {
               delivered.map((o) => (
                 <div key={o.id} className="card" style={{ marginBottom: '12px', padding: '14px', background: 'var(--card)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <b className="mono" style={{ color: 'var(--green)', fontSize: '13.5px' }}>{o.order_code}</b>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderId(o.id)}
+                      className="mono"
+                      style={{ color: 'var(--green)', fontSize: '13.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      {o.order_code}
+                    </button>
                     <span className="mono" style={{ fontWeight: 700, fontSize: '14px' }}>₦{Number(o.total_amount).toLocaleString()}</span>
                   </div>
 
@@ -449,7 +525,14 @@ export function OrdersView() {
                 filteredOrders.map((o) => (
                   <tr key={o.id}>
                     <td className="mono">
-                      <b style={{ color: 'var(--blue)' }}>{o.order_code}</b>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderId(o.id)}
+                        style={{ color: 'var(--blue)', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                      >
+                        <span>{o.order_code}</span>
+                        {o.possible_duplicate && <AlertTriangle size={12} color="var(--gold)" />}
+                      </button>
                     </td>
                     <td>
                       <b style={{ color: 'var(--t1)' }}>{o.customer?.full_name || 'Customer'}</b>
@@ -489,23 +572,39 @@ export function OrdersView() {
                       </span>
                     </td>
                     <td>
-                      {o.status === 'awaiting_dispatch' && (
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                         <button
-                          className="btn btn-sm btn-pri"
-                          onClick={() => updateOrderStatus(o.id, 'out_for_delivery')}
+                          className="btn btn-sm btn-sec"
+                          onClick={() => setSelectedOrderId(o.id)}
+                          title="View Order Details"
                         >
-                          Dispatch →
+                          <Eye size={12} /> Details
                         </button>
-                      )}
-                      {o.status === 'out_for_delivery' && (
                         <button
-                          className="btn btn-sm btn-pri"
-                          style={{ background: 'var(--green)', borderColor: 'var(--green)' }}
-                          onClick={() => updateOrderStatus(o.id, 'delivered_paid')}
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => printOrderReceipt(o, settings)}
+                          title="Print Receipt"
                         >
-                          Delivered ✓
+                          <Printer size={12} />
                         </button>
-                      )}
+                        {o.status === 'awaiting_dispatch' && (
+                          <button
+                            className="btn btn-sm btn-pri"
+                            onClick={() => updateOrderStatus(o.id, 'out_for_delivery')}
+                          >
+                            Dispatch →
+                          </button>
+                        )}
+                        {o.status === 'out_for_delivery' && (
+                          <button
+                            className="btn btn-sm btn-pri"
+                            style={{ background: 'var(--green)', borderColor: 'var(--green)' }}
+                            onClick={() => updateOrderStatus(o.id, 'delivered_paid')}
+                          >
+                            Delivered ✓
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -520,6 +619,14 @@ export function OrdersView() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         onOrderCreated={() => fetchOrders()}
+      />
+
+      {/* Order Detail & Receipt Modal */}
+      <OrderDetailModal
+        order={selectedOrder}
+        settings={settings}
+        onClose={() => setSelectedOrderId(null)}
+        onUpdateStatus={updateOrderStatus}
       />
     </section>
   );

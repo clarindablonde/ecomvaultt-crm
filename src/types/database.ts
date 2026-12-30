@@ -11,7 +11,10 @@ export type ChannelType =
   | 'facebook'
   | 'tiktok'
   | 'phone'
-  | 'walk_in';
+  | 'walk_in'
+  | 'website_form'
+  | 'referral'
+  | 'other';
 
 export type OrderStatus =
   | 'in_conversation'
@@ -29,14 +32,18 @@ export type PaymentMethod =
   | 'cod_transfer'
   | 'prepaid_bank_transfer'
   | 'prepaid_paystack'
-  | 'prepaid_flutterwave';
+  | 'prepaid_flutterwave'
+  | 'pos';
 
 export type PaymentStatus =
   | 'pending'
+  | 'partial'
   | 'holding_by_dispatcher'
   | 'transferred_to_bank'
   | 'verified_by_finance'
   | 'refunded';
+
+export type LocationType = 'own_warehouse' | 'delivery_agent';
 
 export interface Profile {
   id: string;
@@ -54,21 +61,50 @@ export interface Warehouse {
   id: string;
   name: string;
   code: string;
+  location_type?: LocationType;
+  country?: string;
   state_city: string;
+  area_covered?: string;
   address?: string;
+  agent_name?: string;
+  agent_phone?: string;
+  delivery_fee_per_order?: number;
+  bank_name?: string;
+  bank_account_number?: string;
+  bank_account_name?: string;
   is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ProductCategory {
+  id: string;
+  name: string;
+  description?: string;
+  created_at?: string;
 }
 
 export interface Product {
   id: string;
   sku: string;
   title: string;
+  private_code?: string;
+  purchase_name?: string;
+  category?: string;
   description?: string;
   selling_price: number;
   cost_price: number;
+  reorder_level?: number;
+  unit?: string;
+  weight_kg?: number;
+  barcode?: string;
   nafdac_reg_number?: string;
   image_url?: string;
   is_active: boolean;
+  is_deleted?: boolean;
+  deleted_at?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface InventoryItem {
@@ -78,8 +114,58 @@ export interface InventoryItem {
   stock_on_hand: number;
   stock_reserved: number;
   reorder_threshold: number;
+  updated_at?: string;
   product?: Product;
   warehouse?: Warehouse;
+}
+
+export interface InventoryIntake {
+  id: string;
+  warehouse_id: string;
+  product_id: string;
+  quantity: number;
+  unit_cost?: number;
+  supplier?: string;
+  batch_number?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requested_by?: string;
+  requested_by_name?: string;
+  approved_by?: string;
+  notes?: string;
+  received_date?: string;
+  created_at: string;
+  resolved_at?: string;
+}
+
+export interface StockTransfer {
+  id: string;
+  transfer_code: string;
+  product_id: string;
+  product_title?: string;
+  from_warehouse_id: string;
+  from_warehouse_name?: string;
+  to_warehouse_id: string;
+  to_warehouse_name?: string;
+  quantity: number;
+  notes?: string;
+  performed_by?: string;
+  performed_by_name?: string;
+  created_at: string;
+}
+
+export interface StockAdjustment {
+  id: string;
+  product_id: string;
+  product_title?: string;
+  warehouse_id: string;
+  warehouse_name?: string;
+  delta: number;
+  previous_stock: number;
+  new_stock: number;
+  reason: string;
+  performed_by?: string;
+  performed_by_name?: string;
+  created_at: string;
 }
 
 export interface Customer {
@@ -89,7 +175,9 @@ export interface Customer {
   alternate_phone?: string;
   email?: string;
   instagram_handle?: string;
+  tiktok_handle?: string;
   delivery_address?: string;
+  landmark?: string;
   city?: string;
   state?: string;
   health_score: number;
@@ -99,6 +187,38 @@ export interface Customer {
   lifetime_spend: number;
   last_purchase_date?: string;
   notes?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface OrderItem {
+  id?: string;
+  order_id?: string;
+  product_id: string;
+  product_title?: string;
+  product_sku?: string;
+  quantity: number;
+  unit_price: number;
+  discount_amount?: number;
+  total_price: number;
+  created_at?: string;
+}
+
+export interface OrderPayment {
+  id: string;
+  amount: number;
+  method: string;
+  reference?: string;
+  recorded_by?: string;
+  recorded_at: string;
+  note?: string;
+}
+
+export interface OrderHistoryEntry {
+  action: string;
+  details?: string;
+  by?: string;
+  at: string;
 }
 
 export interface Order {
@@ -106,25 +226,89 @@ export interface Order {
   order_code: string;
   customer_id: string;
   assigned_rep_id?: string;
+  assigned_rep_name?: string;
   warehouse_id: string;
   status: OrderStatus;
   payment_method: PaymentMethod;
   payment_status: PaymentStatus;
+  source_channel?: ChannelType;
   subtotal: number;
   discount_amount: number;
   delivery_fee: number;
   total_amount: number;
+  amount_paid?: number;
+  balance_due?: number;
+  payment_reference?: string;
+  payments?: OrderPayment[];
+  items?: OrderItem[];
+  history?: OrderHistoryEntry[];
+  stock_reserved?: boolean;
+  stock_deducted?: boolean;
+  possible_duplicate?: boolean;
   delivery_address?: string;
+  delivery_landmark?: string;
   delivery_city?: string;
   delivery_state?: string;
   delivery_scheduled_for?: string;
   delivery_time_window?: string;
   follow_up_note?: string;
+  notes?: string;
   created_at: string;
+  updated_at?: string;
   customer?: Customer;
   warehouse?: Warehouse;
   assigned_rep?: Profile;
 }
+
+export interface CompanySettings {
+  id: string;
+  company_name: string;
+  support_email: string;
+  support_phone: string;
+  company_address: string;
+  currency_symbol: string;
+  country_calling_code: string;
+  order_prefix: string;
+  default_delivery_fee: number;
+  default_reorder_threshold: number;
+  allow_negative_stock: boolean;
+  whatsapp_verify_token: string;
+  whatsapp_business_phone: string;
+  // Invoice Customizer
+  invoice_title: string;
+  invoice_logo_url?: string;
+  invoice_accent_color: string;
+  invoice_bank_name: string;
+  invoice_bank_account_name: string;
+  invoice_bank_account_number: string;
+  invoice_footer_note: string;
+  invoice_terms: string;
+  updated_at?: string;
+}
+
+export const DEFAULT_COMPANY_SETTINGS: CompanySettings = {
+  id: 'company',
+  company_name: 'Clarinda Blonde Ltd',
+  support_email: 'support@clarindablonde.com',
+  support_phone: '+234 800 000 0000',
+  company_address: '12 Allen Avenue, Ikeja, Lagos, Nigeria',
+  currency_symbol: '₦',
+  country_calling_code: '+234',
+  order_prefix: 'CB-',
+  default_delivery_fee: 2500,
+  default_reorder_threshold: 20,
+  allow_negative_stock: false,
+  whatsapp_verify_token: 'ecomvaultt_cb_secret_token_live',
+  whatsapp_business_phone: '+234 800 000 0000',
+  invoice_title: 'SALES RECEIPT / INVOICE',
+  invoice_logo_url: '',
+  invoice_accent_color: '#2563EB',
+  invoice_bank_name: 'Zenith Bank PLC',
+  invoice_bank_account_name: 'Clarinda Blonde Ltd',
+  invoice_bank_account_number: '1012345678',
+  invoice_footer_note: 'Thank you for shopping with Clarinda Blonde! Inspect your sealed package upon delivery.',
+  invoice_terms: 'Report any transit damage within 24 hours with photo/video proof for immediate replacement.',
+};
 
 export interface Conversation {
   id: string;
