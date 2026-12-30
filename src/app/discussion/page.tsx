@@ -262,12 +262,18 @@ export default function DiscussionPage() {
           >
             <input
               className="inp"
-              placeholder={`Post to #${channelObj.name}…`}
+              placeholder={channelObj?.name ? `Post to #${channelObj.name}…` : 'No active channel…'}
               value={newMsg}
               onChange={(e) => setNewMsg(e.target.value)}
+              disabled={!activeChannel}
               style={{ flex: 1, height: '40px' }}
             />
-            <button type="submit" className="btn btn-pri" style={{ padding: '0 18px', height: '40px' }}>
+            <button
+              type="submit"
+              className="btn btn-pri"
+              disabled={!activeChannel}
+              style={{ padding: '0 18px', height: '40px' }}
+            >
               <Send size={14} />
               <span>Send</span>
             </button>
