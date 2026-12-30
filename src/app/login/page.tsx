@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { signInWithEmailAndPassword } from 'firebase/auth';
+import { getFirebaseAuth } from '@/lib/firebase/client';
 import { useRouter } from 'next/navigation';
-import { Lock, Mail, Eye, EyeOff, ShieldCheck, ArrowRight, Loader2, Sparkles } from 'lucide-react';
+import { Lock, Mail, Eye, EyeOff, ShieldCheck, ArrowRight, Loader2, Sparkles, Sun, Moon } from 'lucide-react';
+import { useTheme } from '@/context/ThemeContext';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -13,7 +15,8 @@ export default function LoginPage() {
   const [statusMsg, setStatusMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   const router = useRouter();
-  const supabase = createClient();
+  const { theme, toggleTheme } = useTheme();
+  const isDark = theme === 'dark';
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -23,12 +26,20 @@ export default function LoginPage() {
     const targetEmail = email.trim().toLowerCase();
 
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: targetEmail,
-        password: password,
+      const auth = getFirebaseAuth();
+      const credential = await signInWithEmailAndPassword(auth, targetEmail, password);
+      const idToken = await credential.user.getIdToken();
+
+      const sessionRes = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
       });
 
-      if (error) throw error;
+      if (!sessionRes.ok) {
+        const errBody = await sessionRes.json().catch(() => ({}));
+        throw new Error(errBody.error || 'Failed to establish session cookie.');
+      }
 
       setStatusMsg({
         type: 'success',
@@ -56,18 +67,53 @@ export default function LoginPage() {
         width: '100vw',
         display: 'grid',
         placeItems: 'center',
-        background: 'linear-gradient(135deg, #F8FAFC 0%, #EFF6FF 50%, #F1F5F9 100%)',
+        background: isDark
+          ? 'radial-gradient(circle at top, #111827 0%, #07090E 65%)'
+          : 'linear-gradient(135deg, #F8FAFC 0%, #EFF6FF 50%, #F1F5F9 100%)',
         padding: '24px',
         position: 'relative',
         overflow: 'hidden',
+        transition: 'background 0.25s ease',
       }}
     >
+      {/* Theme Toggle */}
+      <button
+        type="button"
+        onClick={toggleTheme}
+        title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+        aria-label="Toggle theme mode"
+        style={{
+          position: 'absolute',
+          top: '20px',
+          right: '20px',
+          zIndex: 20,
+          height: '38px',
+          padding: '0 14px',
+          borderRadius: '10px',
+          background: 'var(--card)',
+          border: '1px solid var(--border)',
+          color: 'var(--t2)',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '8px',
+          fontSize: '12.5px',
+          fontWeight: 600,
+          boxShadow: 'var(--shadow-sm)',
+          cursor: 'pointer',
+        }}
+      >
+        {isDark ? <Sun size={14} color="var(--gold)" /> : <Moon size={14} color="var(--blue)" />}
+        <span>{isDark ? 'Light Mode' : 'Dark Mode'}</span>
+      </button>
+
       {/* Subtle grid background texture */}
       <div
         style={{
           position: 'absolute',
           inset: 0,
-          backgroundImage: 'radial-gradient(rgba(15, 23, 42, 0.06) 1px, transparent 1px)',
+          backgroundImage: isDark
+            ? 'radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px)'
+            : 'radial-gradient(rgba(15, 23, 42, 0.07) 1px, transparent 1px)',
           backgroundSize: '24px 24px',
           opacity: 0.6,
           pointerEvents: 'none',
@@ -78,11 +124,11 @@ export default function LoginPage() {
         style={{
           width: '100%',
           maxWidth: '420px',
-          background: '#FFFFFF',
+          background: 'var(--card)',
           border: '1px solid var(--border)',
           borderRadius: '16px',
           padding: '36px 32px',
-          boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04)',
+          boxShadow: 'var(--shadow-lg)',
           position: 'relative',
           zIndex: 10,
         }}

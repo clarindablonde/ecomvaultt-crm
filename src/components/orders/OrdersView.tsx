@@ -1,8 +1,15 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { Order, OrderStatus } from '@/types/database';
+import { collection, doc, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import {
+  enrichOrders,
+  snapshotToArray,
+  syncCustomerMetricsOnOrderDelivered,
+  toLookupMap,
+} from '@/lib/firebase/firestore';
+import { Customer, Order, OrderStatus } from '@/types/database';
 import { CreateOrderModal } from './CreateOrderModal';
 import {
   ShoppingBag,
@@ -28,58 +35,67 @@ export function OrdersView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const supabase = createClient();
-
   const fetchOrders = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('orders')
-        .select('*, customer:customers(*)')
-        .order('created_at', { ascending: false });
-
-      if (data) setOrders(data as Order[]);
-    } catch (err) {
-      console.error('Error loading orders:', err);
-    } finally {
-      setLoading(false);
-    }
+    // Kept as a no-op callback for CreateOrderModal since onSnapshot updates live
   };
 
   useEffect(() => {
-    fetchOrders();
+    const db = getFirebaseDb();
+    let latestOrders: Order[] = [];
+    let latestCustomers: Customer[] = [];
 
-    // Listen to real-time status updates from other reps/dispatchers
-    const channel = supabase
-      .channel('realtime:orders_view')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        fetchOrders();
-      })
-      .subscribe();
+    const syncJoined = () => {
+      setOrders(enrichOrders(latestOrders, toLookupMap(latestCustomers)));
+    };
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), orderBy('created_at', 'desc')),
+      (snap) => {
+        latestOrders = snapshotToArray<Order>(snap);
+        syncJoined();
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error loading orders:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubCustomers = onSnapshot(
+      collection(db, 'customers'),
+      (snap) => {
+        latestCustomers = snapshotToArray<Customer>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error loading customers for orders:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubOrders();
+      unsubCustomers();
     };
   }, []);
 
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+
     // Optimistic UI update
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
     );
 
     try {
-      const { error } = await supabase
-        .from('orders')
-        .update({ status: newStatus, updated_at: new Date().toISOString() })
-        .eq('id', orderId);
+      const db = getFirebaseDb();
+      await updateDoc(doc(db, 'orders', orderId), {
+        status: newStatus,
+        updated_at: new Date().toISOString(),
+      });
 
-      if (error) {
-        console.error('Failed to update order status:', error);
-        fetchOrders(); // rollback on error
+      if (existingOrder) {
+        await syncCustomerMetricsOnOrderDelivered(existingOrder, existingOrder.status, newStatus);
       }
     } catch (err) {
       console.error('Update error:', err);
-      fetchOrders();
     }
   };
 
@@ -150,7 +166,7 @@ export function OrdersView() {
             <ShoppingBag size={14} color="var(--blue)" />
           </div>
           <div className="val">{orders.length}</div>
-          <span className="chg up">Live from Supabase</span>
+          <span className="chg up">Live from Firestore</span>
         </div>
 
         <div className="card kpi lift">

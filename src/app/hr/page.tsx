@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { StaffMember, Profile } from '@/types/database';
+import { addDoc, collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
+import { StaffMember } from '@/types/database';
 import {
   Briefcase,
   Users,
@@ -20,75 +22,6 @@ import {
   X,
 } from 'lucide-react';
 
-const FALLBACK_EMPLOYEES: StaffMember[] = [
-  {
-    id: '1',
-    name: 'Clarinda O.',
-    role: 'Managing Director & Founder',
-    department: 'Executive',
-    hub: 'Lagos Headquarters',
-    phone: '+234 802 000 0001',
-    status: 'Active',
-    rating: 5.0,
-    avatar_color: 'a1',
-  },
-  {
-    id: '2',
-    name: 'Tunde Babalola',
-    role: 'Lead Dispatch Rider',
-    department: 'Logistics',
-    hub: 'Lagos Island & Lekki Phase 1',
-    phone: '+234 803 441 9021',
-    status: 'On Delivery',
-    rating: 4.9,
-    avatar_color: 'a2',
-  },
-  {
-    id: '3',
-    name: 'Sarah Adekunle',
-    role: 'Senior WhatsApp Sales Specialist',
-    department: 'Sales',
-    hub: 'Lagos HQ / Remote',
-    phone: '+234 812 559 1042',
-    status: 'Active',
-    rating: 4.8,
-    avatar_color: 'a4',
-  },
-  {
-    id: '4',
-    name: 'Emeka Nwosu',
-    role: 'Abuja Regional Hub Supervisor',
-    department: 'Operations',
-    hub: 'Abuja Capital Hub (Wuse 2)',
-    phone: '+234 901 883 2291',
-    status: 'Active',
-    rating: 4.9,
-    avatar_color: 'a3',
-  },
-  {
-    id: '5',
-    name: 'Musa Ibrahim',
-    role: 'Express Dispatch Rider',
-    department: 'Logistics',
-    hub: 'Abuja Capital Hub (Wuse & Garki)',
-    phone: '+234 809 112 4003',
-    status: 'On Delivery',
-    rating: 4.7,
-    avatar_color: 'a2',
-  },
-  {
-    id: '6',
-    name: 'Fatima Sanusi',
-    role: 'Customer Care & Retention Rep',
-    department: 'Sales',
-    hub: 'Port Harcourt Hub',
-    phone: '+234 703 661 8890',
-    status: 'Active',
-    rating: 4.8,
-    avatar_color: 'a3',
-  },
-];
-
 export default function HRPage() {
   const [employees, setEmployees] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(true);
@@ -103,37 +36,22 @@ export default function HRPage() {
   const [staffHub, setStaffHub] = useState('Lagos Central Hub');
   const [staffPhone, setStaffPhone] = useState('');
 
-  const supabase = createClient();
-
-  const loadStaff = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('staff_roster')
-        .select('*')
-        .order('name', { ascending: true });
-
-      if (data && data.length > 0) {
-        setEmployees(data as StaffMember[]);
-      } else {
-        setEmployees(FALLBACK_EMPLOYEES);
-      }
-    } catch {
-      setEmployees(FALLBACK_EMPLOYEES);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadStaff();
-
-    const channel = supabase
-      .channel('realtime:staff_roster_table')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_roster' }, loadStaff)
-      .subscribe();
+    const db = getFirebaseDb();
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'staff_roster'), orderBy('name', 'asc')),
+      (snap) => {
+        setEmployees(snapshotToArray<StaffMember>(snap));
+        setLoading(false);
+      },
+      () => {
+        setEmployees([]);
+        setLoading(false);
+      }
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubscribe();
     };
   }, []);
 
@@ -153,12 +71,11 @@ export default function HRPage() {
     };
 
     try {
-      const { data, error } = await supabase.from('staff_roster').insert([newStaff]).select();
-      if (!error && data && data.length > 0) {
-        setEmployees([...employees, data[0] as StaffMember]);
-      } else {
-        setEmployees([...employees, { id: Date.now().toString(), ...newStaff } as StaffMember]);
-      }
+      const db = getFirebaseDb();
+      await addDoc(collection(db, 'staff_roster'), {
+        ...newStaff,
+        created_at: new Date().toISOString(),
+      });
     } catch {
       setEmployees([...employees, { id: Date.now().toString(), ...newStaff } as StaffMember]);
     }

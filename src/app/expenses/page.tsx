@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { addDoc, collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { useAuth } from '@/context/AuthContext';
 import { Expense } from '@/types/database';
 import {
@@ -19,53 +21,6 @@ import {
   X,
 } from 'lucide-react';
 
-const FALLBACK_EXPENSES: Expense[] = [
-  {
-    id: '1',
-    code: 'EXP-1092',
-    title: 'Dispatch Rider Fuel Allowance & Bike Maintenance (Lagos Mainland)',
-    category: 'logistics',
-    amount: 85000,
-    paid_via: 'Zenith Corporate Transfer',
-    recorded_by: 'Clarinda O.',
-    status: 'approved',
-    created_at: new Date().toISOString(),
-  },
-  {
-    id: '2',
-    code: 'EXP-1091',
-    title: 'Custom Clarinda Blonde Holographic Bubble Mailers (x2,500 units)',
-    category: 'packaging',
-    amount: 320000,
-    paid_via: 'Access Bank OPEX',
-    recorded_by: 'Admin Ops',
-    status: 'approved',
-    created_at: new Date(Date.now() - 86400000).toISOString(),
-  },
-  {
-    id: '3',
-    code: 'EXP-1090',
-    title: 'Meta Ads Manager Campaign (WhatsApp Click-to-Chat Scaling)',
-    category: 'marketing',
-    amount: 450000,
-    paid_via: 'USD Virtual Card',
-    recorded_by: 'Growth Lead',
-    status: 'approved',
-    created_at: new Date(Date.now() - 172800000).toISOString(),
-  },
-  {
-    id: '4',
-    code: 'EXP-1089',
-    title: 'Abuja Regional Fulfillment Hub Backup Generator Diesel (150L)',
-    category: 'warehousing',
-    amount: 195000,
-    paid_via: 'Petty Cash',
-    recorded_by: 'Hub Supervisor',
-    status: 'approved',
-    created_at: new Date(Date.now() - 259200000).toISOString(),
-  },
-];
-
 export default function ExpensesPage() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,40 +35,23 @@ export default function ExpensesPage() {
   const [formAmount, setFormAmount] = useState('');
   const [formMethod, setFormMethod] = useState('Zenith Corporate Transfer');
 
-  const supabase = createClient();
-
-  const loadExpenses = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('expenses')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (data && data.length > 0) {
-        setExpenses(data as Expense[]);
-      } else {
-        setExpenses(FALLBACK_EXPENSES);
-      }
-    } catch (err) {
-      console.warn('Could not query expenses from database, using seeded fallback:', err);
-      setExpenses(FALLBACK_EXPENSES);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadExpenses();
-
-    const channel = supabase
-      .channel('realtime:expenses_table')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
-        loadExpenses();
-      })
-      .subscribe();
+    const db = getFirebaseDb();
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'expenses'), orderBy('created_at', 'desc')),
+      (snap) => {
+        setExpenses(snapshotToArray<Expense>(snap));
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Could not query expenses from Firestore:', err);
+        setExpenses([]);
+        setLoading(false);
+      }
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubscribe();
     };
   }, []);
 
@@ -154,13 +92,13 @@ export default function ExpensesPage() {
     };
 
     try {
-      const { data, error } = await supabase.from('expenses').insert([newRecord]).select();
-      if (!error && data && data.length > 0) {
-        setExpenses([data[0] as Expense, ...expenses]);
-      } else {
-        // Optimistic local state
-        setExpenses([{ id: Date.now().toString(), ...newRecord, created_at: new Date().toISOString() }, ...expenses]);
-      }
+      const db = getFirebaseDb();
+      const now = new Date().toISOString();
+      await addDoc(collection(db, 'expenses'), {
+        ...newRecord,
+        expense_date: now,
+        created_at: now,
+      });
     } catch {
       setExpenses([{ id: Date.now().toString(), ...newRecord, created_at: new Date().toISOString() }, ...expenses]);
     }

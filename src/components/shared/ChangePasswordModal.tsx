@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { updatePassword } from 'firebase/auth';
+import { getFirebaseAuth } from '@/lib/firebase/client';
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
@@ -13,8 +14,6 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
-
-  const supabase = createClient();
 
   if (!isOpen) return null;
 
@@ -35,11 +34,12 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
     setLoading(true);
 
     try {
-      const { error } = await supabase.auth.updateUser({
-        password: newPassword,
-      });
+      const auth = getFirebaseAuth();
+      if (!auth.currentUser) {
+        throw new Error('You must be signed in to update your password.');
+      }
 
-      if (error) throw error;
+      await updatePassword(auth.currentUser, newPassword);
 
       setStatusMsg({ type: 'success', text: 'Password successfully updated!' });
       setTimeout(() => {
@@ -72,7 +72,7 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
         style={{
           width: '100%',
           maxWidth: '440px',
-          background: '#FFFFFF',
+          background: 'var(--card)',
           border: '1px solid var(--border)',
           borderRadius: 'var(--r-lg)',
           boxShadow: 'var(--shadow-xl)',

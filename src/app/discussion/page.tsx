@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState, useRef } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { addDoc, collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { useAuth } from '@/context/AuthContext';
 import { DiscussionChannel, DiscussionMessage } from '@/types/database';
 import {
@@ -17,102 +19,43 @@ import {
   Plus,
 } from 'lucide-react';
 
-const FALLBACK_CHANNELS: DiscussionChannel[] = [
-  { id: 'general-ops', name: 'general-ops', description: 'Company announcements & general staff updates' },
-  { id: 'dispatch-alerts', name: 'dispatch-alerts', description: 'Rider delays, failed addresses & transit notes' },
-  { id: 'vip-escalations', name: 'vip-escalations', description: 'High-value customer requests & urgent changes' },
-  { id: 'shift-handover', name: 'shift-handover', description: 'Morning / evening sales rep order handovers' },
-];
-
-const FALLBACK_MESSAGES: DiscussionMessage[] = [
-  {
-    id: '1',
-    channel_id: 'dispatch-alerts',
-    author: 'Tunde Dispatch',
-    author_role: 'Lagos Fleet Lead',
-    avatar_color: 'a2',
-    created_at: new Date(Date.now() - 3600000).toISOString(),
-    content: '🚨 Notice: Heavy traffic along Lekki-Epe expressway due to road maintenance. Riders assigned to Ajah and Sangotedo deliveries might experience a 30-45 minute delay.',
-    is_pinned: true,
-  },
-  {
-    id: '2',
-    channel_id: 'dispatch-alerts',
-    author: 'Clarinda O.',
-    author_role: 'Administrator',
-    avatar_color: 'a1',
-    created_at: new Date(Date.now() - 1800000).toISOString(),
-    content: 'Thanks for the update Tunde. Please let customer service know so we can send proactive WhatsApp notifications to the 6 customers in that delivery zone.',
-  },
-  {
-    id: '3',
-    channel_id: 'vip-escalations',
-    author: 'Sarah Rep',
-    author_role: 'Sales Specialist',
-    avatar_color: 'a4',
-    created_at: new Date(Date.now() - 7200000).toISOString(),
-    content: 'Chief Kenneth Okoli just requested an additional Duchess White 50ml added to his order #ORD-8821. Added the item and confirmed updated total ₦108,000.',
-  },
-  {
-    id: '4',
-    channel_id: 'shift-handover',
-    author: 'Fatima Rep',
-    author_role: 'Customer Rep',
-    avatar_color: 'a3',
-    created_at: new Date(Date.now() - 14400000).toISOString(),
-    content: 'Morning shift started! All 14 pending morning inquiries have been answered. 8 converted to orders and dispatched to Ikeja warehouse.',
-  },
-];
-
 export default function DiscussionPage() {
-  const [channels, setChannels] = useState<DiscussionChannel[]>(FALLBACK_CHANNELS);
-  const [activeChannel, setActiveChannel] = useState('dispatch-alerts');
+  const [channels, setChannels] = useState<DiscussionChannel[]>([]);
+  const [activeChannel, setActiveChannel] = useState('');
   const [messages, setMessages] = useState<DiscussionMessage[]>([]);
   const [newMsg, setNewMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const { profile } = useAuth();
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const supabase = createClient();
-
-  const loadDiscussion = async () => {
-    try {
-      const [chRes, msgRes] = await Promise.all([
-        supabase.from('discussion_channels').select('*'),
-        supabase.from('discussion_messages').select('*').order('created_at', { ascending: true }),
-      ]);
-
-      if (chRes.data && chRes.data.length > 0) {
-        setChannels(chRes.data as DiscussionChannel[]);
-      } else {
-        setChannels(FALLBACK_CHANNELS);
-      }
-
-      if (msgRes.data && msgRes.data.length > 0) {
-        setMessages(msgRes.data as DiscussionMessage[]);
-      } else {
-        setMessages(FALLBACK_MESSAGES);
-      }
-    } catch {
-      setChannels(FALLBACK_CHANNELS);
-      setMessages(FALLBACK_MESSAGES);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadDiscussion();
+    const db = getFirebaseDb();
 
-    const channel = supabase
-      .channel('realtime:discussion_chat')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'discussion_messages' }, () => {
-        loadDiscussion();
-      })
-      .subscribe();
+    const unsubChannels = onSnapshot(
+      collection(db, 'discussion_channels'),
+      (snap) => {
+        const data = snapshotToArray<DiscussionChannel>(snap);
+        setChannels(data);
+        setActiveChannel((prev) => prev || (data[0]?.id ?? ''));
+      },
+      () => setChannels([])
+    );
+
+    const unsubMessages = onSnapshot(
+      query(collection(db, 'discussion_messages'), orderBy('created_at', 'asc')),
+      (snap) => {
+        setMessages(snapshotToArray<DiscussionMessage>(snap));
+        setLoading(false);
+      },
+      () => {
+        setMessages([]);
+        setLoading(false);
+      }
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubChannels();
+      unsubMessages();
     };
   }, []);
 
@@ -138,12 +81,12 @@ export default function DiscussionPage() {
     };
 
     try {
-      const { data, error } = await supabase.from('discussion_messages').insert([msgPayload]).select();
-      if (!error && data && data.length > 0) {
-        setMessages([...messages, data[0] as DiscussionMessage]);
-      } else {
-        setMessages([...messages, { id: Date.now().toString(), ...msgPayload, created_at: new Date().toISOString() }]);
-      }
+      const db = getFirebaseDb();
+      const createdAt = new Date().toISOString();
+      await addDoc(collection(db, 'discussion_messages'), {
+        ...msgPayload,
+        created_at: createdAt,
+      });
     } catch {
       setMessages([...messages, { id: Date.now().toString(), ...msgPayload, created_at: new Date().toISOString() }]);
     }
@@ -151,7 +94,7 @@ export default function DiscussionPage() {
     setNewMsg('');
   };
 
-  const channelObj = channels.find((c) => c.id === activeChannel) || channels[0] || FALLBACK_CHANNELS[0];
+  const channelObj = channels.find((c) => c.id === activeChannel) || channels[0];
 
   return (
     <section className="page on" id="page-discussion">
@@ -243,10 +186,10 @@ export default function DiscussionPage() {
           >
             <div>
               <b style={{ fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Hash size={16} color="var(--blue)" /> {channelObj.name}
+                <Hash size={16} color="var(--blue)" /> {channelObj?.name || 'No channel selected'}
               </b>
               <p style={{ fontSize: '11.5px', color: 'var(--t3)', marginTop: '2px' }}>
-                {channelObj.description}
+                {channelObj?.description || 'Create a discussion channel in Firestore to start collaborating'}
               </p>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--t3)' }}>

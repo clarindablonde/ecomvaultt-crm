@@ -2,7 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { Customer, Order } from '@/types/database';
 import {
   Target,
@@ -34,39 +36,36 @@ export default function CRMPage() {
   const [selectedStage, setSelectedStage] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const supabase = createClient();
-
-  const loadData = async () => {
-    try {
-      const [custRes, ordRes] = await Promise.all([
-        supabase.from('customers').select('*').order('lifetime_spend', { ascending: false }),
-        supabase.from('orders').select('*').order('created_at', { ascending: false }),
-      ]);
-
-      if (custRes.data) setCustomers(custRes.data as Customer[]);
-      if (ordRes.data) setOrders(ordRes.data as Order[]);
-    } catch (err) {
-      console.error('Error fetching CRM data:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadData();
+    const db = getFirebaseDb();
 
-    const channel = supabase
-      .channel('realtime:crm_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' }, loadData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, loadData)
-      .subscribe();
+    const unsubCustomers = onSnapshot(
+      query(collection(db, 'customers'), orderBy('lifetime_spend', 'desc')),
+      (snap) => {
+        setCustomers(snapshotToArray<Customer>(snap));
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error fetching CRM customers:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), orderBy('created_at', 'desc')),
+      (snap) => {
+        setOrders(snapshotToArray<Order>(snap));
+      },
+      (err) => console.error('Error fetching CRM orders:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubCustomers();
+      unsubOrders();
     };
   }, []);
 
-  // Compute CRM stages dynamically from Supabase database
+  // Compute CRM stages dynamically from Firestore database
   const vipCustomers = customers.filter(
     (c) => (c.tags && c.tags.includes('vip')) || Number(c.lifetime_spend || 0) >= 300000 || (c.lifetime_orders || 0) >= 5
   );

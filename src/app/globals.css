@@ -2019,6 +2019,14 @@ tbody tr:hover {
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
 }
 
+[data-theme='dark'] input:-webkit-autofill,
+[data-theme='dark'] input:-webkit-autofill:hover,
+[data-theme='dark'] input:-webkit-autofill:focus,
+[data-theme='dark'] input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 30px #0D1118 inset !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+}
+
 [data-theme='dark'] .btn-sec {
   background: #131924;
   border-color: rgba(255, 255, 255, 0.12);

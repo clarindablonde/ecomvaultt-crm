@@ -26,7 +26,7 @@ export function PlaceholderView({ title, description, actionText = 'Back to Dash
         <div style={{ fontSize: '32px', marginBottom: '12px' }}>🛠</div>
         <h3 style={{ fontSize: '18px', marginBottom: '8px' }}>{title} Module Connected</h3>
         <p style={{ color: 'var(--t3)', fontSize: '13px', maxWidth: '440px', margin: '0 auto 20px' }}>
-          This route is configured with your Supabase schema and ready for full component implementation.
+          This route is configured with your Cloud Firestore schema and ready for full component implementation.
         </p>
         <Link href="/dashboard" className="btn btn-pri">
           ← {actionText}

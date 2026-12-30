@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { enrichInventory, snapshotToArray, toLookupMap } from '@/lib/firebase/firestore';
+import type { InventoryItem, Product } from '@/types/database';
 import {
   Package,
   Warehouse,
@@ -18,47 +21,43 @@ import {
 export function InventoryView() {
   const [inventory, setInventory] = useState<any[]>([]);
   const [selectedHub, setSelectedHub] = useState('all');
-  const [pendingIntake, setPendingIntake] = useState<any | null>({
-    id: 'intake-1',
-    productName: 'Duchess White Luxury Cream',
-    quantity: 200,
-    warehouse: 'Abuja (Wuse II)',
-    notes: 'Arrived from factory shipment #492. Awaiting Super Admin inspection & sign-off.',
-    status: 'pending',
-  });
+  const [pendingIntake, setPendingIntake] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const supabase = createClient();
-
-  const fetchInventory = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('inventory')
-        .select('*, product:products(*)')
-        .order('stock_on_hand', { ascending: false });
-
-      if (data) {
-        setInventory(data);
-      }
-    } catch (err) {
-      console.error('Error fetching inventory:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchInventory();
+    const db = getFirebaseDb();
+    let latestInventory: InventoryItem[] = [];
+    let latestProducts: Product[] = [];
 
-    const channel = supabase
-      .channel('realtime:inventory')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory' }, () => {
-        fetchInventory();
-      })
-      .subscribe();
+    const syncJoined = () => {
+      setInventory(enrichInventory(latestInventory, toLookupMap(latestProducts)));
+    };
+
+    const unsubInventory = onSnapshot(
+      query(collection(db, 'inventory'), orderBy('stock_on_hand', 'desc')),
+      (snap) => {
+        latestInventory = snapshotToArray<InventoryItem>(snap);
+        syncJoined();
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error fetching inventory:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubProducts = onSnapshot(
+      collection(db, 'products'),
+      (snap) => {
+        latestProducts = snapshotToArray<Product>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error fetching products for inventory:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubInventory();
+      unsubProducts();
     };
   }, []);
 
@@ -138,11 +137,11 @@ export function InventoryView() {
             <span>Total Physical Stock Valuation</span>
           </div>
           <div style={{ fontSize: '32px', fontWeight: 800, letterSpacing: '-0.03em', color: 'var(--t1)', margin: '6px 0', display: 'flex', alignItems: 'baseline', gap: '10px' }}>
-            <span>₦{totalValuation > 0 ? totalValuation.toLocaleString() : '48,250,000'}</span>
+            <span>₦{totalValuation.toLocaleString()}</span>
             <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--t3)' }}>retail asset value</span>
           </div>
           <div style={{ fontSize: '13px', color: 'var(--t2)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span><b>{totalUnits > 0 ? totalUnits.toLocaleString() : '1,840'}</b> units on hand</span>
+            <span><b>{totalUnits.toLocaleString()}</b> units on hand</span>
             <span style={{ color: 'var(--border2)' }}>•</span>
             <span><b>4 regional hubs</b> connected in real time</span>
           </div>

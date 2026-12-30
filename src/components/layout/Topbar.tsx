@@ -139,7 +139,7 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
         </button>
 
         {/* Sync Status Button */}
-        <button className="icon-btn" title="Supabase Realtime Sync Active">
+        <button className="icon-btn" title="Firebase Firestore Live Sync Active">
           <RefreshCw size={15} />
         </button>
       </div>

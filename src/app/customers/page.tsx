@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { Customer } from '@/types/database';
 import {
   Users,
@@ -20,35 +22,22 @@ export default function CustomersPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const supabase = createClient();
-
-  const fetchCustomers = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('customers')
-        .select('*')
-        .order('lifetime_spend', { ascending: false });
-
-      if (data) setCustomers(data as Customer[]);
-    } catch (err) {
-      console.error('Error fetching customers:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchCustomers();
-
-    const channel = supabase
-      .channel('realtime:customers_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' }, () => {
-        fetchCustomers();
-      })
-      .subscribe();
+    const db = getFirebaseDb();
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'customers'), orderBy('lifetime_spend', 'desc')),
+      (snap) => {
+        setCustomers(snapshotToArray<Customer>(snap));
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error fetching customers:', err);
+        setLoading(false);
+      }
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubscribe();
     };
   }, []);
 
@@ -84,7 +73,7 @@ export default function CustomersPage() {
             <Users size={14} color="var(--blue)" />
           </div>
           <div className="val">{customers.length}</div>
-          <span className="chg up">Verified in Supabase</span>
+          <span className="chg up">Verified in Firestore</span>
         </div>
 
         <div className="card kpi green lift">

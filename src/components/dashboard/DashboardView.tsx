@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { enrichOrders, snapshotToArray, toLookupMap } from '@/lib/firebase/firestore';
 import { Order, Customer, Warehouse } from '@/types/database';
 import { useAuth } from '@/context/AuthContext';
 import Link from 'next/link';
@@ -46,47 +48,64 @@ export function DashboardView() {
   const [loading, setLoading] = useState(true);
   const [chartMode, setChartMode] = useState<'revenue' | 'orders'>('revenue');
 
-  const supabase = createClient();
-
-  const loadData = async () => {
-    try {
-      const [ordersRes, custRes, whRes, convRes] = await Promise.all([
-        supabase
-          .from('orders')
-          .select('*, customer:customers(*), warehouse:warehouses(*)')
-          .order('created_at', { ascending: false }),
-        supabase.from('customers').select('*'),
-        supabase.from('warehouses').select('*'),
-        supabase.from('conversations').select('id', { count: 'exact' }),
-      ]);
-
-      if (ordersRes.data) setOrders(ordersRes.data as Order[]);
-      if (custRes.data) setCustomers(custRes.data as Customer[]);
-      if (whRes.data) setWarehouses(whRes.data as Warehouse[]);
-      if (convRes.count !== null) setConversationsCount(convRes.count);
-    } catch (err) {
-      console.error('Error fetching Supabase dashboard data:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadData();
+    const db = getFirebaseDb();
+    let latestOrders: Order[] = [];
+    let latestCustomers: Customer[] = [];
+    let latestWarehouses: Warehouse[] = [];
 
-    // Subscribe to live order & customer updates
-    const channel = supabase
-      .channel('realtime:dashboard_live')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        loadData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' }, () => {
-        loadData();
-      })
-      .subscribe();
+    const syncJoinedOrders = () => {
+      const customersMap = toLookupMap(latestCustomers);
+      const warehousesMap = toLookupMap(latestWarehouses);
+      setOrders(enrichOrders(latestOrders, customersMap, warehousesMap));
+    };
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), orderBy('created_at', 'desc')),
+      (snap) => {
+        latestOrders = snapshotToArray<Order>(snap);
+        syncJoinedOrders();
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error listening to Firestore orders:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubCustomers = onSnapshot(
+      collection(db, 'customers'),
+      (snap) => {
+        latestCustomers = snapshotToArray<Customer>(snap);
+        setCustomers(latestCustomers);
+        syncJoinedOrders();
+      },
+      (err) => console.error('Error listening to Firestore customers:', err)
+    );
+
+    const unsubWarehouses = onSnapshot(
+      collection(db, 'warehouses'),
+      (snap) => {
+        latestWarehouses = snapshotToArray<Warehouse>(snap);
+        setWarehouses(latestWarehouses);
+        syncJoinedOrders();
+      },
+      (err) => console.error('Error listening to Firestore warehouses:', err)
+    );
+
+    const unsubConversations = onSnapshot(
+      collection(db, 'conversations'),
+      (snap) => {
+        setConversationsCount(snap.size);
+      },
+      (err) => console.error('Error listening to Firestore conversations:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubOrders();
+      unsubCustomers();
+      unsubWarehouses();
+      unsubConversations();
     };
   }, []);
 
@@ -477,7 +496,7 @@ export function DashboardView() {
               <div>
                 <b style={{ color: 'var(--t1)' }}>Database Sync Active:</b>
                 <p style={{ color: 'var(--t2)', marginTop: '2px' }}>
-                  Supabase Realtime WebSockets are maintaining active connection with <b>{customers.length} customer profiles</b> and <b>{orders.length} orders</b>.
+                  Firestore real-time listeners are maintaining active sync with <b>{customers.length} customer profiles</b> and <b>{orders.length} orders</b>.
                 </p>
               </div>
             </div>
@@ -541,7 +560,7 @@ export function DashboardView() {
           <div>
             <b style={{ fontSize: '14.5px', color: 'var(--t1)' }}>Recent Orders Ledger</b>
             <span style={{ fontSize: '12px', color: 'var(--t3)', marginLeft: '10px' }}>
-              Real-time synchronization via Supabase WebSockets
+              Real-time synchronization via Cloud Firestore
             </span>
           </div>
           <Link href="/orders" className="btn btn-ghost btn-sm" style={{ gap: '6px' }}>
@@ -565,7 +584,7 @@ export function DashboardView() {
             {loading ? (
               <tr>
                 <td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: 'var(--t3)' }}>
-                  Loading live orders from Supabase…
+                  Loading live orders from Firestore…
                 </td>
               </tr>
             ) : orders.length === 0 ? (

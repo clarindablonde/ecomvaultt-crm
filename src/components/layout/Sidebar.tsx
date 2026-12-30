@@ -4,7 +4,8 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
 import { ChangePasswordModal } from '@/components/shared/ChangePasswordModal';
 import {
   LayoutDashboard,
@@ -58,51 +59,36 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [pendingOrdersCount, setPendingOrdersCount] = useState<number>(0);
 
-  const supabase = createClient();
-
-  const loadLiveBadges = async () => {
-    try {
-      const [convRes, ordRes] = await Promise.all([
-        supabase.from('conversations').select('unread_count'),
-        supabase.from('orders').select('id, status'),
-      ]);
-
-      if (convRes.data) {
-        const totalUnread = convRes.data.reduce((sum, c) => sum + (Number(c.unread_count) || 0), 0);
-        setUnreadCount(totalUnread);
-      } else {
-        setUnreadCount(0);
-      }
-
-      if (ordRes.data) {
-        const pending = ordRes.data.filter(
-          (o) => o.status === 'awaiting_dispatch' || o.status === 'pending'
-        );
-        setPendingOrdersCount(pending.length);
-      } else {
-        setPendingOrdersCount(0);
-      }
-    } catch (err) {
-      console.error('Error fetching live sidebar badge counts:', err);
-    }
-  };
-
   useEffect(() => {
-    loadLiveBadges();
+    const db = getFirebaseDb();
 
-    // Listen to real-time conversation and order changes
-    const channel = supabase
-      .channel('realtime:sidebar_live_badges')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, () => {
-        loadLiveBadges();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        loadLiveBadges();
-      })
-      .subscribe();
+    const unsubConvs = onSnapshot(
+      collection(db, 'conversations'),
+      (snap) => {
+        const totalUnread = snap.docs.reduce(
+          (sum, d) => sum + (Number(d.data().unread_count) || 0),
+          0
+        );
+        setUnreadCount(totalUnread);
+      },
+      (err) => console.error('Error listening to sidebar conversations:', err)
+    );
+
+    const unsubOrders = onSnapshot(
+      collection(db, 'orders'),
+      (snap) => {
+        const pending = snap.docs.filter((d) => {
+          const status = d.data().status;
+          return status === 'awaiting_dispatch' || status === 'pending';
+        });
+        setPendingOrdersCount(pending.length);
+      },
+      (err) => console.error('Error listening to sidebar orders:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubConvs();
+      unsubOrders();
     };
   }, []);
 

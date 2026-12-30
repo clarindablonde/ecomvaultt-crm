@@ -1,9 +1,11 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { onAuthStateChanged, signOut as firebaseSignOut, type User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase/client';
+import { docToData } from '@/lib/firebase/firestore';
 import { Profile } from '@/types/database';
-import { User } from '@supabase/supabase-js';
 
 interface AuthContextType {
   user: User | null;
@@ -26,31 +28,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const supabase = createClient();
-
   useEffect(() => {
-    async function getInitialSession() {
-      try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+    const auth = getFirebaseAuth();
+    const db = getFirebaseDb();
 
-        if (session?.user) {
-          setUser(session.user);
-          // Fetch staff profile
-          const { data: prof } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setUser(firebaseUser);
+
+      if (firebaseUser) {
+        try {
+          const snap = await getDoc(doc(db, 'profiles', firebaseUser.uid));
+          const prof = docToData<Profile>(snap);
 
           if (prof) {
-            setProfile(prof as Profile);
+            setProfile(prof);
           } else {
-            // Default mock admin profile if table has not been linked to auth.users yet
+            // Default fallback profile if Firestore profile doc hasn't been seeded yet
             setProfile({
-              id: session.user.id,
-              full_name: session.user.email?.split('@')[0] || 'Staff Member',
+              id: firebaseUser.uid,
+              full_name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Staff Member',
               role: 'super_admin',
               avatar_code: 'CL',
               avatar_color: 'a2',
@@ -58,41 +54,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               created_at: new Date().toISOString(),
             });
           }
+        } catch (err) {
+          console.error('Profile retrieval error:', err);
+          setProfile({
+            id: firebaseUser.uid,
+            full_name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Staff Member',
+            role: 'super_admin',
+            avatar_code: 'CL',
+            avatar_color: 'a2',
+            is_online: true,
+            created_at: new Date().toISOString(),
+          });
         }
-      } catch (err) {
-        console.error('Session retrieval error:', err);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    getInitialSession();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .single();
-        if (prof) setProfile(prof as Profile);
       } else {
         setProfile(null);
       }
+
       setLoading(false);
     });
 
     return () => {
-      subscription.unsubscribe();
+      unsubscribe();
     };
   }, []);
 
   const signOut = async () => {
-    await supabase.auth.signOut();
-    window.location.href = '/login';
+    try {
+      const auth = getFirebaseAuth();
+      await firebaseSignOut(auth);
+      await fetch('/api/auth/session', { method: 'DELETE' });
+    } catch (err) {
+      console.error('Sign out error:', err);
+    } finally {
+      window.location.href = '/login';
+    }
   };
 
   const isSuperAdmin = profile?.role === 'super_admin';

@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { Customer, Product } from '@/types/database';
+import { addDoc, collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
+import { Product } from '@/types/database';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -25,13 +27,14 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
-  const supabase = createClient();
 
   useEffect(() => {
     async function loadProducts() {
-      const { data } = await supabase.from('products').select('*');
-      if (data && data.length > 0) {
-        setProducts(data as Product[]);
+      const db = getFirebaseDb();
+      const snap = await getDocs(collection(db, 'products'));
+      const data = snapshotToArray<Product>(snap);
+      if (data.length > 0) {
+        setProducts(data);
         setSelectedProduct(data[0].id);
       }
     }
@@ -52,35 +55,35 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
     setErrorMsg(null);
 
     try {
+      const db = getFirebaseDb();
+      const now = new Date().toISOString();
+
       // 1. Create or retrieve customer
-      let customerId: string | null = null;
+      let customerId: string;
       const cleanPhone = phone.trim();
 
-      const { data: existingCustomer } = await supabase
-        .from('customers')
-        .select('id')
-        .eq('phone_number', cleanPhone)
-        .maybeSingle();
+      const existingSnap = await getDocs(
+        query(collection(db, 'customers'), where('phone_number', '==', cleanPhone), limit(1))
+      );
 
-      if (existingCustomer) {
-        customerId = existingCustomer.id;
+      if (!existingSnap.empty) {
+        customerId = existingSnap.docs[0].id;
       } else {
-        const { data: newCustomer, error: custErr } = await supabase
-          .from('customers')
-          .insert({
-            full_name: customerName.trim(),
-            phone_number: cleanPhone,
-            delivery_address: deliveryAddress.trim(),
-            city: deliveryCity,
-            state: deliveryCity,
-            source_channel: channel,
-            tags: ['new_customer', 'ready_to_buy'],
-          })
-          .select('id')
-          .single();
-
-        if (custErr) throw custErr;
-        customerId = newCustomer.id;
+        const newCustRef = await addDoc(collection(db, 'customers'), {
+          full_name: customerName.trim(),
+          phone_number: cleanPhone,
+          delivery_address: deliveryAddress.trim(),
+          city: deliveryCity,
+          state: deliveryCity,
+          source_channel: channel,
+          health_score: 85,
+          tags: ['new_customer', 'ready_to_buy'],
+          lifetime_orders: 0,
+          lifetime_spend: 0,
+          created_at: now,
+          updated_at: now,
+        });
+        customerId = newCustRef.id;
       }
 
       // 2. Generate Order Code
@@ -90,36 +93,34 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
       const warehouseId = '11111111-1111-1111-1111-111111111101';
 
       // 4. Create the Order
-      const { data: newOrder, error: orderErr } = await supabase
-        .from('orders')
-        .insert({
-          order_code: orderCode,
-          customer_id: customerId,
-          warehouse_id: warehouseId,
-          status: 'awaiting_dispatch',
-          payment_method: paymentMethod,
-          payment_status: 'pending',
-          subtotal: subtotal,
-          delivery_fee: Number(deliveryFee),
-          total_amount: totalAmount,
-          delivery_address: deliveryAddress.trim(),
-          delivery_city: deliveryCity,
-          delivery_state: deliveryCity,
-          delivery_time_window: timeWindow,
-        })
-        .select('id')
-        .single();
-
-      if (orderErr) throw orderErr;
+      const newOrderRef = await addDoc(collection(db, 'orders'), {
+        order_code: orderCode,
+        customer_id: customerId,
+        warehouse_id: warehouseId,
+        status: 'awaiting_dispatch',
+        payment_method: paymentMethod,
+        payment_status: 'pending',
+        subtotal: subtotal,
+        discount_amount: 0,
+        delivery_fee: Number(deliveryFee),
+        total_amount: totalAmount,
+        delivery_address: deliveryAddress.trim(),
+        delivery_city: deliveryCity,
+        delivery_state: deliveryCity,
+        delivery_time_window: timeWindow,
+        created_at: now,
+        updated_at: now,
+      });
 
       // 5. Create Order Item
       if (chosenProduct) {
-        await supabase.from('order_items').insert({
-          order_id: newOrder.id,
+        await addDoc(collection(db, 'order_items'), {
+          order_id: newOrderRef.id,
           product_id: chosenProduct.id,
           quantity: quantity,
           unit_price: chosenProduct.selling_price,
           total_price: subtotal,
+          created_at: now,
         });
       }
 
@@ -153,7 +154,7 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
           maxWidth: '560px',
           maxHeight: '90vh',
           overflowY: 'auto',
-          background: '#FFFFFF',
+          background: 'var(--card)',
           border: '1px solid var(--border)',
           borderRadius: 'var(--r-lg)',
           boxShadow: 'var(--shadow-xl)',

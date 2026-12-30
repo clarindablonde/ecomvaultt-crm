@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { KnowledgeArticle } from '@/types/database';
 import {
   BookOpen,
@@ -17,55 +19,6 @@ import {
   X,
 } from 'lucide-react';
 
-const FALLBACK_ARTICLES: KnowledgeArticle[] = [
-  {
-    id: '1',
-    category: 'logistics',
-    title: 'Standard Operating Procedure: Rider Same-Day Dispatch & Delivery Escalations',
-    excerpt: 'Detailed workflow for assigning orders to Lagos and Abuja hubs, handling uncontactable customers, and recording delivery attempts.',
-    read_time: '4 min read',
-    updated_at: new Date(Date.now() - 604800000).toISOString(),
-    content: `1. Order Verification: Before dispatching any rider, confirm customer availability by calling 30 minutes prior to departure.
-2. In-Transit Delays: If a customer does not pick up at the location after 3 attempts, rider must log a "Delivery Attempt Failed" status in the Clarinda OS Dispatch portal.
-3. Package Handover: Cash-On-Delivery packages must only be handed over after physical cash or instant bank transfer confirmation. Never leave parcels on promise to transfer later.`,
-  },
-  {
-    id: '2',
-    category: 'finance',
-    title: 'Cash-on-Delivery (COD) Reconciliation & Daily Bank Remittance Policy',
-    excerpt: 'Accounting controls for auditing cash held by dispatchers and confirming remittance into Zenith/Access accounts.',
-    read_time: '3 min read',
-    updated_at: new Date(Date.now() - 950400000).toISOString(),
-    content: `1. Daily Cash Drop: All riders must remit cash collected from delivered COD orders before 6:30 PM daily at their respective warehouse hub.
-2. Bank Transfer Verification: For customers paying via bank transfer on delivery, riders must demand payment receipt with valid session ID, confirmed by warehouse finance officer.
-3. Audit Clearance: Once funds reflect in corporate bank statement, mark order as "Verified in Bank" in the Payments module.`,
-  },
-  {
-    id: '3',
-    category: 'sales',
-    title: 'WhatsApp Sales Scripts: Handling Objections on Delivery Fees & Pricing',
-    excerpt: 'High-converting objection handling playbooks for customer service representatives when closing WhatsApp leads.',
-    read_time: '5 min read',
-    updated_at: new Date(Date.now() - 345600000).toISOString(),
-    content: `1. Objection: "Is delivery free to Port Harcourt?"
-Response: "Hello lovely! All Lagos orders qualify for subsidised ₦2,000 same-day dispatch. For Port Harcourt, we offer insured air cargo at ₦3,500. However, if you purchase our Royal Velvet Suite Duo today, we cover your delivery 100% free!"
-
-2. Objection: "Can I pay after testing the fragrance?"
-Response: "Our products arrive factory sealed with holographic authenticity seals. You can inspect the intact packaging upon delivery with our dedicated rider before settling your payment!"`,
-  },
-  {
-    id: '4',
-    category: 'policy',
-    title: 'Damaged Goods & Return Replacement Guidelines',
-    excerpt: 'Customer satisfaction protocol for transit damage, broken perfume atomizers, and exchange authorization.',
-    read_time: '3 min read',
-    updated_at: new Date(Date.now() - 1209600000).toISOString(),
-    content: `1. Reporting Window: Customers must notify customer support with photo/video evidence within 24 hours of package receipt.
-2. Immediate Replacement: For verified transit leaks or broken glass, dispatch replacement immediately from the nearest regional warehouse hub at company expense.
-3. Reverse Logistics: The rider collects the damaged unit for quality inspection logging.`,
-  },
-];
-
 export default function KnowledgeBasePage() {
   const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -73,37 +26,22 @@ export default function KnowledgeBasePage() {
   const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const supabase = createClient();
-
-  const loadArticles = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('knowledge_articles')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (data && data.length > 0) {
-        setArticles(data as KnowledgeArticle[]);
-      } else {
-        setArticles(FALLBACK_ARTICLES);
-      }
-    } catch {
-      setArticles(FALLBACK_ARTICLES);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadArticles();
-
-    const channel = supabase
-      .channel('realtime:knowledge_articles_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'knowledge_articles' }, loadArticles)
-      .subscribe();
+    const db = getFirebaseDb();
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'knowledge_articles'), orderBy('created_at', 'desc')),
+      (snap) => {
+        setArticles(snapshotToArray<KnowledgeArticle>(snap));
+        setLoading(false);
+      },
+      () => {
+        setArticles([]);
+        setLoading(false);
+      }
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubscribe();
     };
   }, []);
 

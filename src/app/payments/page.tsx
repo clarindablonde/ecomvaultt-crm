@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { Order } from '@/types/database';
+import { collection, doc, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { enrichOrders, snapshotToArray, toLookupMap } from '@/lib/firebase/firestore';
+import { Customer, Order, Warehouse } from '@/types/database';
 import {
   CreditCard,
   DollarSign,
@@ -21,50 +23,62 @@ export default function PaymentsPage() {
   const [filterPayment, setFilterPayment] = useState<'all' | 'holding' | 'remitted'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const supabase = createClient();
-
-  const loadOrders = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('orders')
-        .select('*, customer:customers(*), warehouse:warehouses(*)')
-        .order('created_at', { ascending: false });
-
-      if (data) setOrders(data as Order[]);
-    } catch (err) {
-      console.error('Error fetching payments ledger:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadOrders();
+    const db = getFirebaseDb();
+    let latestOrders: Order[] = [];
+    let latestCustomers: Customer[] = [];
+    let latestWarehouses: Warehouse[] = [];
 
-    const channel = supabase
-      .channel('realtime:payments_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        loadOrders();
-      })
-      .subscribe();
+    const syncJoined = () => {
+      setOrders(enrichOrders(latestOrders, toLookupMap(latestCustomers), toLookupMap(latestWarehouses)));
+    };
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), orderBy('created_at', 'desc')),
+      (snap) => {
+        latestOrders = snapshotToArray<Order>(snap);
+        syncJoined();
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error fetching payments ledger:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubCustomers = onSnapshot(
+      collection(db, 'customers'),
+      (snap) => {
+        latestCustomers = snapshotToArray<Customer>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error fetching payment customers:', err)
+    );
+
+    const unsubWarehouses = onSnapshot(
+      collection(db, 'warehouses'),
+      (snap) => {
+        latestWarehouses = snapshotToArray<Warehouse>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error fetching payment warehouses:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubOrders();
+      unsubCustomers();
+      unsubWarehouses();
     };
   }, []);
 
   const handleVerifyBankRemittance = async (orderId: string) => {
     try {
-      await supabase
-        .from('orders')
-        .update({
-          status: 'transferred_to_bank',
-          payment_status: 'transferred_to_bank',
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', orderId);
-
-      loadOrders();
+      const db = getFirebaseDb();
+      await updateDoc(doc(db, 'orders', orderId), {
+        status: 'transferred_to_bank',
+        payment_status: 'transferred_to_bank',
+        updated_at: new Date().toISOString(),
+      });
     } catch (err) {
       console.error('Error verifying remittance:', err);
     }

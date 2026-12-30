@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { enrichOrders, snapshotToArray, toLookupMap } from '@/lib/firebase/firestore';
 import { Order, Warehouse, Product } from '@/types/database';
 import {
   BarChart3,
@@ -22,36 +24,50 @@ export default function AnalyticsPage() {
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState<'7d' | '30d' | '90d'>('30d');
 
-  const supabase = createClient();
-
-  const loadAnalytics = async () => {
-    try {
-      const [ordRes, whRes, prodRes] = await Promise.all([
-        supabase.from('orders').select('*, warehouse:warehouses(*)').order('created_at', { ascending: false }),
-        supabase.from('warehouses').select('*'),
-        supabase.from('products').select('*'),
-      ]);
-
-      if (ordRes.data) setOrders(ordRes.data as Order[]);
-      if (whRes.data) setWarehouses(whRes.data as Warehouse[]);
-      if (prodRes.data) setProducts(prodRes.data as Product[]);
-    } catch (err) {
-      console.error('Error loading analytics from database:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadAnalytics();
+    const db = getFirebaseDb();
+    let latestOrders: Order[] = [];
+    let latestWarehouses: Warehouse[] = [];
 
-    const channel = supabase
-      .channel('realtime:analytics_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, loadAnalytics)
-      .subscribe();
+    const syncJoined = () => {
+      setOrders(enrichOrders(latestOrders, {}, toLookupMap(latestWarehouses)));
+    };
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), orderBy('created_at', 'desc')),
+      (snap) => {
+        latestOrders = snapshotToArray<Order>(snap);
+        syncJoined();
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error loading analytics orders:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubWarehouses = onSnapshot(
+      collection(db, 'warehouses'),
+      (snap) => {
+        latestWarehouses = snapshotToArray<Warehouse>(snap);
+        setWarehouses(latestWarehouses);
+        syncJoined();
+      },
+      (err) => console.error('Error loading analytics warehouses:', err)
+    );
+
+    const unsubProducts = onSnapshot(
+      collection(db, 'products'),
+      (snap) => {
+        setProducts(snapshotToArray<Product>(snap));
+      },
+      (err) => console.error('Error loading analytics products:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubOrders();
+      unsubWarehouses();
+      unsubProducts();
     };
   }, []);
 
@@ -84,7 +100,7 @@ export default function AnalyticsPage() {
             <b>INTELLIGENCE</b> · Performance Analytics
           </div>
           <h1>Business Intelligence & Real-Time Performance</h1>
-          <p>Aggregated live metrics calculated directly from your Supabase transactions, fulfillment hubs, and sales ledgers.</p>
+          <p>Aggregated live metrics calculated directly from your Firestore transactions, fulfillment hubs, and sales ledgers.</p>
         </div>
         <div className="tabs">
           <button className={period === '7d' ? 'active on' : ''} onClick={() => setPeriod('7d')}>

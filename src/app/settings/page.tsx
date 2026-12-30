@@ -234,9 +234,9 @@ export default function SettingsPage() {
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0' }}>
               <div>
-                <b style={{ color: 'var(--t1)' }}>Supabase Row Level Security (RLS)</b>
+                <b style={{ color: 'var(--t1)' }}>Firestore Security Rules</b>
                 <p style={{ color: 'var(--t3)', fontSize: '11.5px', margin: '2px 0 0' }}>
-                  Database tables are protected by PostgreSQL RLS with security definer functions.
+                  Database collections are protected by Firebase Auth and Cloud Firestore Security Rules.
                 </p>
               </div>
               <span className="badge b-green">Active</span>

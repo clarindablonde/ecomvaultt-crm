@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { Product } from '@/types/database';
 import {
   Tag,
@@ -20,16 +22,13 @@ export default function ProductsPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const supabase = createClient();
-
   const fetchProducts = async () => {
     try {
-      const { data, error } = await supabase
-        .from('products')
-        .select('*')
-        .order('selling_price', { ascending: false });
-
-      if (data) setProducts(data as Product[]);
+      const db = getFirebaseDb();
+      const snap = await getDocs(
+        query(collection(db, 'products'), orderBy('selling_price', 'desc'))
+      );
+      setProducts(snapshotToArray<Product>(snap));
     } catch (err) {
       console.error('Error fetching products:', err);
     } finally {

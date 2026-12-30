@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { Warehouse, Order, InventoryItem } from '@/types/database';
+import { collection, getDocs } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { enrichInventory, snapshotToArray, toLookupMap } from '@/lib/firebase/firestore';
+import { Warehouse, Order, InventoryItem, Product } from '@/types/database';
 import {
   Warehouse as WarehouseIcon,
   MapPin,
@@ -20,19 +22,24 @@ export default function WarehousesPage() {
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const supabase = createClient();
-
   const loadData = async () => {
     try {
-      const [whRes, ordRes, invRes] = await Promise.all([
-        supabase.from('warehouses').select('*'),
-        supabase.from('orders').select('*'),
-        supabase.from('inventory').select('*, product:products(*)'),
+      const db = getFirebaseDb();
+      const [whSnap, ordSnap, invSnap, prodSnap] = await Promise.all([
+        getDocs(collection(db, 'warehouses')),
+        getDocs(collection(db, 'orders')),
+        getDocs(collection(db, 'inventory')),
+        getDocs(collection(db, 'products')),
       ]);
 
-      if (whRes.data) setWarehouses(whRes.data as Warehouse[]);
-      if (ordRes.data) setOrders(ordRes.data as Order[]);
-      if (invRes.data) setInventory(invRes.data as InventoryItem[]);
+      const whData = snapshotToArray<Warehouse>(whSnap);
+      const ordData = snapshotToArray<Order>(ordSnap);
+      const invData = snapshotToArray<InventoryItem>(invSnap);
+      const prodData = snapshotToArray<Product>(prodSnap);
+
+      setWarehouses(whData);
+      setOrders(ordData);
+      setInventory(enrichInventory(invData, toLookupMap(prodData), toLookupMap(whData)));
     } catch (err) {
       console.error('Error fetching warehouses:', err);
     } finally {

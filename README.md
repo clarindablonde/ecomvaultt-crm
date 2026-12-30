@@ -7,48 +7,58 @@ EcomVaultt is a high-performance Commerce Operating System built for multi-wareh
 ## 🏗 Technology Stack
 
 - **Frontend & App Shell:** Next.js 15 (App Router, TypeScript, React 19)
-- **Styling & Design System:** Vercel × Linear × Apple minimalist dark aesthetic, custom CSS design system
-- **Backend & Database:** [Supabase](https://supabase.com/) (PostgreSQL with Row Level Security & Realtime WebSockets)
+- **Styling & Design System:** Vercel × Linear × Apple minimalist dark & light aesthetic, custom CSS design system
+- **Backend, Auth & Database:** [Firebase](https://firebase.google.com/) (Cloud Firestore with real-time `onSnapshot` sync, Firebase Authentication, and Firebase Admin SDK)
 - **Omnichannel Layer:** WhatsApp Cloud API, Instagram Direct, Facebook Messenger, TikTok
 - **Commerce Features:** Multi-warehouse stock tracking, rider COD cash holding & remittance, sales rep leaderboards, AI Sales Coach
 
 ---
 
-## 🗄 Database Setup (Supabase)
+## 🔥 Firebase Setup (Cloud Firestore + Auth)
 
-The complete SQL schema and initial seed data are provided in the `supabase/` directory:
-
-1. **`supabase/schema.sql`**:
-   - `profiles` with role-based access (`super_admin`, `representative`, `logistics_officer`, `finance`, `warehouse_manager`)
-   - `warehouses` (Lagos Ikeja, Abuja Wuse II, Port Harcourt, Accra)
-   - `products` & `inventory` with reorder thresholds and multi-warehouse counts
-   - `inventory_intakes` with Super Admin approval workflows
-   - `customers` (Customer 360 with health scores, tags, lifetime spend)
-   - `conversations` & `messages` with AI coaching suggestions and message edit tracking
-   - `orders` & `order_items` covering the entire pipeline from chat to bank remittal
-   - `dispatch_assignments` for rider tracking and COD cash collection
-   - `expenses` with tiered approval limits
-   - Supabase Realtime enabled for live chat and order status updates
-   - Row-Level Security (RLS) policies protecting sensitive profit margins
-
-2. **`supabase/seed.sql`**:
-   - Initial demo data matching `EcomVaultt-Design.html` for instant testing.
-
-### How to apply the database schema:
-1. Create a new project on [database.new](https://database.new) (Supabase).
-2. Go to the **SQL Editor** in your Supabase dashboard.
-3. Paste and run the contents of [`supabase/schema.sql`](file:///c:/Users/HP/OneDrive/Desktop/DevHub/clients-projects/clarindablonde/crm/supabase/schema.sql).
-4. Run [`supabase/seed.sql`](file:///c:/Users/HP/OneDrive/Desktop/DevHub/clients-projects/clarindablonde/crm/supabase/seed.sql) to populate initial products, warehouses, and orders.
+1. Create a project in the [Firebase Console](https://console.firebase.google.com/).
+2. Enable **Authentication → Email/Password**.
+3. Enable **Cloud Firestore** in production mode.
+4. Deploy the security rules and composite indexes included in this repo:
+   - `firestore.rules`
+   - `firestore.indexes.json`
+   - `firebase.json`
+   ```bash
+   firebase deploy --only firestore:rules,firestore:indexes
+   ```
 
 ---
 
 ## ⚙️ Environment Variables
 
-Copy `.env.example` to `.env.local` and add your Supabase credentials:
+Copy `.env.example` to `.env.local` and fill in your Firebase Web SDK and Service Account credentials:
 
 ```bash
-NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
+# Client-side Firebase Web SDK
+NEXT_PUBLIC_FIREBASE_API_KEY=...
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=...
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=...
+NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=...
+NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=...
+NEXT_PUBLIC_FIREBASE_APP_ID=...
+
+# Server-side Firebase Admin SDK (used by /api/auth/session, /api/admin/staff, /api/webhooks/whatsapp, and seeding)
+FIREBASE_PROJECT_ID=...
+FIREBASE_CLIENT_EMAIL=...
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+
+# WhatsApp Cloud API Webhook Verify Token
+WHATSAPP_VERIFY_TOKEN=ecomvaultt_cb_secret_token_live
+```
+
+---
+
+## 🌱 Seeding Initial Data & Super Admin
+
+Once `.env.local` has your Firebase Admin credentials, seed the initial Super Admin (`admin@ecomvaultt.africa` / `AdminPassword2026!`) and starter CRM collections:
+
+```bash
+pnpm seed:firebase
 ```
 
 ---

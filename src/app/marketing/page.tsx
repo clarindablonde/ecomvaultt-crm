@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { addDoc, collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { MarketingCampaign, PromoCode } from '@/types/database';
 import {
   Megaphone,
@@ -18,75 +20,6 @@ import {
   X,
 } from 'lucide-react';
 
-const FALLBACK_CAMPAIGNS: MarketingCampaign[] = [
-  {
-    id: '1',
-    name: 'Black Friday VIP Early Access (Royal Velvet Bundle)',
-    channel: 'WhatsApp Broadcast',
-    audience_size: 1420,
-    delivery_rate: '98.6%',
-    click_rate: '34.2%',
-    orders_generated: 86,
-    revenue: 3096000,
-    status: 'active',
-  },
-  {
-    id: '2',
-    name: 'Abuja Free Delivery Weekend Flash Blast',
-    channel: 'WhatsApp Broadcast',
-    audience_size: 840,
-    delivery_rate: '99.1%',
-    click_rate: '28.5%',
-    orders_generated: 42,
-    revenue: 1512000,
-    status: 'completed',
-  },
-  {
-    id: '3',
-    name: 'Abandoned Cart 2-Hour Recovery Automation',
-    channel: 'WhatsApp Broadcast',
-    audience_size: 310,
-    delivery_rate: '97.4%',
-    click_rate: '41.0%',
-    orders_generated: 58,
-    revenue: 2088000,
-    status: 'active',
-  },
-];
-
-const FALLBACK_PROMOS: PromoCode[] = [
-  {
-    id: '1',
-    code: 'VIP10',
-    discount_type: 'percentage',
-    discount_value: 10,
-    description: '10% Off Orders over ₦50,000 for VIP Customers',
-    min_order_amount: 50000,
-    usage_count: 68,
-    is_active: true,
-  },
-  {
-    id: '2',
-    code: 'ABUJAFREE',
-    discount_type: 'fixed',
-    discount_value: 3500,
-    description: 'Free Delivery in Abuja Regional Hub',
-    min_order_amount: 30000,
-    usage_count: 42,
-    is_active: true,
-  },
-  {
-    id: '3',
-    code: 'WELCOME5',
-    discount_type: 'percentage',
-    discount_value: 5,
-    description: '5% Off First-Time Customer Orders',
-    min_order_amount: 20000,
-    usage_count: 115,
-    is_active: true,
-  },
-];
-
 export default function MarketingPage() {
   const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([]);
   const [promos, setPromos] = useState<PromoCode[]>([]);
@@ -98,45 +31,32 @@ export default function MarketingPage() {
   const [discountVal, setDiscountVal] = useState('');
   const [discountDesc, setDiscountDesc] = useState('');
 
-  const supabase = createClient();
-
-  const loadMarketingData = async () => {
-    try {
-      const [campRes, promoRes] = await Promise.all([
-        supabase.from('marketing_campaigns').select('*').order('created_at', { ascending: false }),
-        supabase.from('promo_codes').select('*').order('created_at', { ascending: false }),
-      ]);
-
-      if (campRes.data && campRes.data.length > 0) {
-        setCampaigns(campRes.data as MarketingCampaign[]);
-      } else {
-        setCampaigns(FALLBACK_CAMPAIGNS);
-      }
-
-      if (promoRes.data && promoRes.data.length > 0) {
-        setPromos(promoRes.data as PromoCode[]);
-      } else {
-        setPromos(FALLBACK_PROMOS);
-      }
-    } catch {
-      setCampaigns(FALLBACK_CAMPAIGNS);
-      setPromos(FALLBACK_PROMOS);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadMarketingData();
+    const db = getFirebaseDb();
 
-    const channel = supabase
-      .channel('realtime:marketing_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'marketing_campaigns' }, loadMarketingData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'promo_codes' }, loadMarketingData)
-      .subscribe();
+    const unsubCampaigns = onSnapshot(
+      query(collection(db, 'marketing_campaigns'), orderBy('created_at', 'desc')),
+      (snap) => {
+        setCampaigns(snapshotToArray<MarketingCampaign>(snap));
+        setLoading(false);
+      },
+      () => {
+        setCampaigns([]);
+        setLoading(false);
+      }
+    );
+
+    const unsubPromos = onSnapshot(
+      query(collection(db, 'promo_codes'), orderBy('created_at', 'desc')),
+      (snap) => {
+        setPromos(snapshotToArray<PromoCode>(snap));
+      },
+      () => setPromos([])
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubCampaigns();
+      unsubPromos();
     };
   }, []);
 
@@ -159,12 +79,11 @@ export default function MarketingPage() {
     };
 
     try {
-      const { data, error } = await supabase.from('promo_codes').insert([newPromo]).select();
-      if (!error && data && data.length > 0) {
-        setPromos([data[0] as PromoCode, ...promos]);
-      } else {
-        setPromos([{ id: Date.now().toString(), ...newPromo } as PromoCode, ...promos]);
-      }
+      const db = getFirebaseDb();
+      await addDoc(collection(db, 'promo_codes'), {
+        ...newPromo,
+        created_at: new Date().toISOString(),
+      });
     } catch {
       setPromos([{ id: Date.now().toString(), ...newPromo } as PromoCode, ...promos]);
     }

@@ -1,7 +1,18 @@
 'use client';
 
 import React, { useEffect, useState, useRef } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import {
+  addDoc,
+  collection,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import { enrichConversations, snapshotToArray, toLookupMap } from '@/lib/firebase/firestore';
 import { Conversation, Message, Customer } from '@/types/database';
 import { CreateOrderModal } from '@/components/orders/CreateOrderModal';
 import { ArrowLeft, Info, MessageSquare } from 'lucide-react';
@@ -19,82 +30,73 @@ export function InboxView() {
   const [mobileView, setMobileView] = useState<'list' | 'chat' | 'crm'>('list');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const supabase = createClient();
 
-  // 1. Fetch conversations list
-  const fetchConversations = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('conversations')
-        .select('*, customer:customers(*)')
-        .order('last_message_at', { ascending: false });
-
-      if (data && data.length > 0) {
-        setConversations(data as Conversation[]);
-        if (!activeConvId) {
-          setActiveConvId(data[0].id);
-        }
-      }
-    } catch (err) {
-      console.error('Error fetching conversations:', err);
-    }
-  };
-
-  // 2. Fetch messages for active conversation
-  const fetchMessages = async (convId: string) => {
-    setLoadingMsgs(true);
-    try {
-      const { data, error } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('conversation_id', convId)
-        .order('created_at', { ascending: true });
-
-      if (data) {
-        setMessages(data as Message[]);
-      }
-    } catch (err) {
-      console.error('Error fetching messages:', err);
-    } finally {
-      setLoadingMsgs(false);
-    }
-  };
-
+  // 1. Live subscribe to conversations + customers
   useEffect(() => {
-    fetchConversations();
+    const db = getFirebaseDb();
+    let latestConvs: Conversation[] = [];
+    let latestCustomers: Customer[] = [];
 
-    // Subscribe to new inbound/outbound messages across all conversations
-    const messageChannel = supabase
-      .channel('realtime:inbox_messages')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
-        const newMsg = payload.new as Message;
-        if (newMsg.conversation_id === activeConvId) {
-          setMessages((prev) => [...prev, newMsg]);
-        }
-        fetchConversations();
-      })
-      .subscribe();
+    const syncConvs = () => {
+      const joined = enrichConversations(latestConvs, toLookupMap(latestCustomers));
+      setConversations(joined);
+      setActiveConvId((prev) => prev || (joined.length > 0 ? joined[0].id : null));
+    };
+
+    const unsubConvs = onSnapshot(
+      query(collection(db, 'conversations'), orderBy('last_message_at', 'desc')),
+      (snap) => {
+        latestConvs = snapshotToArray<Conversation>(snap);
+        syncConvs();
+      },
+      (err) => console.error('Error listening to conversations:', err)
+    );
+
+    const unsubCusts = onSnapshot(
+      collection(db, 'customers'),
+      (snap) => {
+        latestCustomers = snapshotToArray<Customer>(snap);
+        syncConvs();
+      },
+      (err) => console.error('Error listening to customers:', err)
+    );
 
     return () => {
-      supabase.removeChannel(messageChannel);
+      unsubConvs();
+      unsubCusts();
     };
-  }, [activeConvId]);
+  }, []);
 
+  // 2. Live subscribe to messages for active conversation & clear unread count
   useEffect(() => {
-    if (activeConvId) {
-      fetchMessages(activeConvId);
+    if (!activeConvId) return;
 
-      // Automatically clear unread count for the active conversation in DB and local state
-      supabase
-        .from('conversations')
-        .update({ unread_count: 0 })
-        .eq('id', activeConvId)
-        .then(() => {
-          setConversations((prev) =>
-            prev.map((c) => (c.id === activeConvId ? { ...c, unread_count: 0 } : c))
-          );
-        });
-    }
+    const db = getFirebaseDb();
+    setLoadingMsgs(true);
+
+    const unsubMsgs = onSnapshot(
+      query(
+        collection(db, 'messages'),
+        where('conversation_id', '==', activeConvId),
+        orderBy('created_at', 'asc')
+      ),
+      (snap) => {
+        setMessages(snapshotToArray<Message>(snap));
+        setLoadingMsgs(false);
+      },
+      (err) => {
+        console.error('Error listening to messages:', err);
+        setLoadingMsgs(false);
+      }
+    );
+
+    updateDoc(doc(db, 'conversations', activeConvId), { unread_count: 0 }).catch((err) =>
+      console.error('Failed to clear unread count:', err)
+    );
+
+    return () => {
+      unsubMsgs();
+    };
   }, [activeConvId]);
 
   useEffect(() => {
@@ -107,33 +109,23 @@ export function InboxView() {
     const body = inputMsg.trim();
     setInputMsg('');
 
-    // Optimistic UI update
-    const optimisticMsg: Message = {
-      id: `temp-${Date.now()}`,
-      conversation_id: activeConvId,
-      sender_type: 'rep',
-      body,
-      is_voice_note: false,
-      is_edited: false,
-      created_at: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, optimisticMsg]);
-
     try {
-      await supabase.from('messages').insert({
+      const db = getFirebaseDb();
+      const now = new Date().toISOString();
+
+      await addDoc(collection(db, 'messages'), {
         conversation_id: activeConvId,
         sender_type: 'rep',
         body,
+        is_voice_note: false,
+        is_edited: false,
+        created_at: now,
       });
 
-      // Update conversation last message
-      await supabase
-        .from('conversations')
-        .update({
-          last_message: body,
-          last_message_at: new Date().toISOString(),
-        })
-        .eq('id', activeConvId);
+      await updateDoc(doc(db, 'conversations', activeConvId), {
+        last_message: body,
+        last_message_at: now,
+      });
     } catch (err) {
       console.error('Send message error:', err);
     }
@@ -564,7 +556,7 @@ export function InboxView() {
         isOpen={isOrderModalOpen}
         onClose={() => setIsOrderModalOpen(false)}
         onOrderCreated={() => {
-          fetchConversations();
+          // Firestore onSnapshot automatically syncs new orders and conversations
         }}
       />
     </section>

@@ -1,8 +1,15 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { Order } from '@/types/database';
+import { collection, doc, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
+import { getFirebaseDb } from '@/lib/firebase/client';
+import {
+  enrichOrders,
+  snapshotToArray,
+  syncCustomerMetricsOnOrderDelivered,
+  toLookupMap,
+} from '@/lib/firebase/firestore';
+import { Customer, Order, OrderStatus, Warehouse } from '@/types/database';
 import {
   Truck,
   Clock,
@@ -23,41 +30,58 @@ export default function DispatchPage() {
   const [selectedCity, setSelectedCity] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const supabase = createClient();
-
-  const loadOrders = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('orders')
-        .select('*, customer:customers(*), warehouse:warehouses(*)')
-        .order('created_at', { ascending: false });
-
-      if (data) setOrders(data as Order[]);
-    } catch (err) {
-      console.error('Error fetching dispatch orders:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadOrders();
+    const db = getFirebaseDb();
+    let latestOrders: Order[] = [];
+    let latestCustomers: Customer[] = [];
+    let latestWarehouses: Warehouse[] = [];
 
-    const channel = supabase
-      .channel('realtime:dispatch_page')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
-        loadOrders();
-      })
-      .subscribe();
+    const syncJoined = () => {
+      setOrders(enrichOrders(latestOrders, toLookupMap(latestCustomers), toLookupMap(latestWarehouses)));
+    };
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), orderBy('created_at', 'desc')),
+      (snap) => {
+        latestOrders = snapshotToArray<Order>(snap);
+        syncJoined();
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error fetching dispatch orders:', err);
+        setLoading(false);
+      }
+    );
+
+    const unsubCustomers = onSnapshot(
+      collection(db, 'customers'),
+      (snap) => {
+        latestCustomers = snapshotToArray<Customer>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error fetching dispatch customers:', err)
+    );
+
+    const unsubWarehouses = onSnapshot(
+      collection(db, 'warehouses'),
+      (snap) => {
+        latestWarehouses = snapshotToArray<Warehouse>(snap);
+        syncJoined();
+      },
+      (err) => console.error('Error fetching dispatch warehouses:', err)
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubOrders();
+      unsubCustomers();
+      unsubWarehouses();
     };
   }, []);
 
   const handleUpdateStatus = async (orderId: string, status: string, paymentStatus?: string) => {
     try {
-      const updatePayload: any = {
+      const existingOrder = orders.find((o) => o.id === orderId);
+      const updatePayload: Record<string, unknown> = {
         status,
         updated_at: new Date().toISOString(),
       };
@@ -65,8 +89,16 @@ export default function DispatchPage() {
         updatePayload.payment_status = paymentStatus;
       }
 
-      await supabase.from('orders').update(updatePayload).eq('id', orderId);
-      loadOrders();
+      const db = getFirebaseDb();
+      await updateDoc(doc(db, 'orders', orderId), updatePayload);
+
+      if (existingOrder) {
+        await syncCustomerMetricsOnOrderDelivered(
+          existingOrder,
+          existingOrder.status,
+          status as OrderStatus
+        );
+      }
     } catch (err) {
       console.error('Update status error:', err);
     }

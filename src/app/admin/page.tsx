@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase/client';
+import { snapshotToArray } from '@/lib/firebase/firestore';
 import { Profile } from '@/types/database';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -32,8 +34,6 @@ export default function AdminPage() {
   const [submitting, setSubmitting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
-  const supabase = createClient();
-
   const generateRandomPassword = () => {
     const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%';
     let pw = '';
@@ -50,12 +50,9 @@ export default function AdminPage() {
 
   const loadStaff = async () => {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (data) setProfiles(data as Profile[]);
+      const db = getFirebaseDb();
+      const snap = await getDocs(query(collection(db, 'profiles'), orderBy('created_at', 'desc')));
+      setProfiles(snapshotToArray<Profile>(snap));
     } catch (err) {
       console.error('Error fetching staff list:', err);
     } finally {
@@ -69,18 +66,28 @@ export default function AdminPage() {
     setStatusMsg(null);
 
     try {
-      const { data, error } = await supabase.rpc('create_staff_member', {
-        staff_email: email.trim().toLowerCase(),
-        staff_password: tempPassword.trim(),
-        staff_full_name: fullName.trim(),
-        staff_role: role,
-        staff_phone: phone.trim() || null,
+      const auth = getFirebaseAuth();
+      const idToken = await auth.currentUser?.getIdToken();
+
+      const res = await fetch('/api/admin/staff', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({
+          staff_email: email.trim().toLowerCase(),
+          staff_password: tempPassword.trim(),
+          staff_full_name: fullName.trim(),
+          staff_role: role,
+          staff_phone: phone.trim() || null,
+        }),
       });
 
-      if (error) throw error;
+      const data = await res.json();
 
-      if (data && data.success === false) {
-        throw new Error(data.error);
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || 'Failed to register staff member.');
       }
 
       setStatusMsg({
@@ -239,7 +246,7 @@ export default function AdminPage() {
               disabled={submitting}
               style={{ justifyContent: 'center', padding: '12px', marginTop: '6px' }}
             >
-              {submitting ? 'Creating User in Supabase…' : '＋ Provision Staff Member →'}
+              {submitting ? 'Creating User in Firebase…' : '＋ Provision Staff Member →'}
             </button>
           </form>
         </div>
