@@ -140,9 +140,21 @@ export function OrdersView() {
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
     const existingOrder = orders.find((o) => o.id === orderId);
 
-    // Optimistic UI update
+    const isDelivered = newStatus === 'delivered_paid' || newStatus === 'transferred_to_bank';
+    const isCancelled = newStatus === 'failed_cancelled';
+
+    // Optimistic UI update (including stock badge flags)
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: newStatus,
+              ...(isDelivered ? { stock_reserved: false, stock_deducted: true } : {}),
+              ...(isCancelled ? { stock_reserved: false, stock_deducted: false } : {}),
+            }
+          : o
+      )
     );
 
     try {

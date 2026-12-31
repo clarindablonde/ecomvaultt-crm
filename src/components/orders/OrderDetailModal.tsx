@@ -80,7 +80,7 @@ export function OrderDetailModal({
         id: `pay-${Date.now()}`,
         amount: amt,
         method: payMethod,
-        reference: payRef.trim() || undefined,
+        ...(payRef.trim() ? { reference: payRef.trim() } : {}),
         recorded_by: profile?.full_name || 'Staff',
         recorded_at: now,
       };

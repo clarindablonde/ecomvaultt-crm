@@ -216,7 +216,7 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
                 id: `pay-${Date.now()}`,
                 amount: paidNum,
                 method: paymentMethod,
-                reference: paymentReference.trim() || undefined,
+                ...(paymentReference.trim() ? { reference: paymentReference.trim() } : {}),
                 recorded_by: profile?.full_name || 'Staff',
                 recorded_at: now,
                 note: 'Upfront payment recorded at order creation',
@@ -294,7 +294,6 @@ export function CreateOrderModal({ isOpen, onClose, onOrderCreated }: CreateOrde
       onOrderCreated();
       onClose();
     } catch (err: any) {
-      console.error('Error creating order:', err);
       setErrorMsg(err.message || 'Failed to create order. Please check inputs.');
     } finally {
       setLoading(false);

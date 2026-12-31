@@ -73,6 +73,7 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
   // Global Search state
   const [searchText, setSearchText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [searchIndex, setSearchIndex] = useState<SearchHit[]>([]);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -83,16 +84,22 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        searchInputRef.current?.focus();
-        setSearchOpen(true);
+        if (window.innerWidth <= 900) {
+          setMobileSearchOpen(true);
+          if (searchIndex.length === 0) loadSearchIndex();
+        } else {
+          searchInputRef.current?.focus();
+          setSearchOpen(true);
+        }
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
+        setMobileSearchOpen(false);
         setShowNotif(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [searchIndex.length]);
 
   // Load today's attendance shift for logged-in user
   useEffect(() => {
@@ -317,6 +324,19 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
 
       {/* Top Actions */}
       <div className="top-actions">
+        {/* Compact Search Trigger (for narrow/mobile viewports) */}
+        <button
+          className="icon-btn"
+          onClick={() => {
+            setMobileSearchOpen((v) => !v);
+            if (searchIndex.length === 0) loadSearchIndex();
+          }}
+          title="Global Search (Ctrl+K)"
+          aria-label="Global Search"
+        >
+          <Search size={15} />
+        </button>
+
         {/* Live Shift Clock In / Clock Out */}
         {profile && (
           <button
@@ -461,6 +481,88 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
           {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
         </button>
       </div>
+
+      {/* Responsive Global Search Modal */}
+      {mobileSearchOpen && (
+        <div
+          onClick={() => setMobileSearchOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 120,
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'flex-start',
+            padding: '72px 16px 16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="card"
+            style={{ width: '100%', maxWidth: '480px', padding: '14px', background: 'var(--card)' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+              <Search size={15} color="var(--t3)" />
+              <input
+                autoFocus
+                className="inp"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search orders, customers, products…"
+                style={{ flex: 1, height: '38px' }}
+              />
+            </div>
+            <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
+              {searchText.trim().length === 0 ? (
+                <div style={{ padding: '12px', fontSize: '12px', color: 'var(--t3)', textAlign: 'center' }}>
+                  Type an order code, customer name, phone, or SKU…
+                </div>
+              ) : searchResults.length === 0 ? (
+                <div style={{ padding: '12px', fontSize: '12px', color: 'var(--t3)', textAlign: 'center' }}>
+                  No matching results found.
+                </div>
+              ) : (
+                searchResults.map((hit) => (
+                  <Link
+                    key={`m-${hit.type}-${hit.id}`}
+                    href={hit.href}
+                    onClick={() => {
+                      setMobileSearchOpen(false);
+                      setSearchText('');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      fontSize: '12.5px',
+                      color: 'var(--t1)',
+                    }}
+                  >
+                    {hit.type === 'order' ? (
+                      <ShoppingBag size={14} color="var(--blue)" />
+                    ) : hit.type === 'customer' ? (
+                      <Users size={14} color="var(--green)" />
+                    ) : (
+                      <Package size={14} color="var(--purple)" />
+                    )}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <b style={{ display: 'block' }}>{hit.title}</b>
+                      <span style={{ fontSize: '11px', color: 'var(--t3)' }}>{hit.subtitle}</span>
+                    </div>
+                    <span className="badge b-blue" style={{ fontSize: '9.5px', textTransform: 'capitalize' }}>
+                      {hit.type}
+                    </span>
+                  </Link>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }
