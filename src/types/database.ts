@@ -45,10 +45,76 @@ export type PaymentStatus =
 
 export type LocationType = 'own_warehouse' | 'delivery_agent';
 
+export type PermissionKey =
+  | 'sales.totals'
+  | 'analytics.view'
+  | 'financials.view'
+  | 'products.cost'
+  | 'expenses.approve'
+  | 'orders.delete'
+  | 'staff.manage'
+  | 'audit.view';
+
+export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<PermissionKey, boolean>> = {
+  super_admin: {
+    'sales.totals': true,
+    'analytics.view': true,
+    'financials.view': true,
+    'products.cost': true,
+    'expenses.approve': true,
+    'orders.delete': true,
+    'staff.manage': true,
+    'audit.view': true,
+  },
+  finance: {
+    'sales.totals': true,
+    'analytics.view': true,
+    'financials.view': true,
+    'products.cost': true,
+    'expenses.approve': true,
+    'orders.delete': false,
+    'staff.manage': false,
+    'audit.view': true,
+  },
+  warehouse_manager: {
+    'sales.totals': false,
+    'analytics.view': false,
+    'financials.view': false,
+    'products.cost': false,
+    'expenses.approve': false,
+    'orders.delete': false,
+    'staff.manage': false,
+    'audit.view': false,
+  },
+  logistics_officer: {
+    'sales.totals': false,
+    'analytics.view': false,
+    'financials.view': false,
+    'products.cost': false,
+    'expenses.approve': false,
+    'orders.delete': false,
+    'staff.manage': false,
+    'audit.view': false,
+  },
+  representative: {
+    'sales.totals': false,
+    'analytics.view': false,
+    'financials.view': false,
+    'products.cost': false,
+    'expenses.approve': false,
+    'orders.delete': false,
+    'staff.manage': false,
+    'audit.view': false,
+  },
+};
+
 export interface Profile {
   id: string;
   full_name: string;
+  user_number?: string;
+  email?: string;
   role: UserRole;
+  permissions?: Partial<Record<PermissionKey, boolean>>;
   avatar_code: string;
   avatar_color: string;
   phone_number?: string;
@@ -495,4 +561,40 @@ export interface StaffMember {
   rating: number;
   avatar_color: string;
   created_at?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  user_id?: string;
+  user_name?: string;
+  action: string;
+  entity_type: string;
+  entity_id?: string;
+  details?: string;
+  created_at: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  user_id: string;
+  user_name: string;
+  date: string; // YYYY-MM-DD
+  clock_in: string; // ISO
+  clock_out?: string; // ISO
+  status: 'on_time' | 'late' | 'absent' | 'leave';
+  notes?: string;
+}
+
+export interface LeaveRequest {
+  id: string;
+  user_id: string;
+  user_name: string;
+  leave_type: 'Annual' | 'Sick' | 'Personal' | 'Emergency' | string;
+  start_date: string;
+  end_date: string;
+  days: number;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewed_by?: string;
+  created_at: string;
 }

@@ -135,5 +135,13 @@ service cloud.firestore {
     match /staff_roster/{docId} {
       allow read, write: if isSignedIn();
     }
+
+    match /attendance/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /leave_requests/{docId} {
+      allow read, write: if isSignedIn();
+    }
   }
 }

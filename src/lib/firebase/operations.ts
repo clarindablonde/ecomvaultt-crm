@@ -601,3 +601,28 @@ export async function updateInventoryReorderThreshold(
     updated_at: new Date().toISOString(),
   });
 }
+
+/** Write an immutable audit trail entry into `audit_logs` */
+export async function logAuditEvent(params: {
+  action: string;
+  entityType: string;
+  entityId?: string;
+  details?: string;
+  userId?: string;
+  userName?: string;
+}): Promise<void> {
+  try {
+    const db = getFirebaseDb();
+    await addDoc(collection(db, 'audit_logs'), {
+      action: params.action,
+      entity_type: params.entityType,
+      entity_id: params.entityId || '',
+      details: params.details || '',
+      user_id: params.userId || '',
+      user_name: params.userName || 'System',
+      created_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('Audit log write failed:', err);
+  }
+}

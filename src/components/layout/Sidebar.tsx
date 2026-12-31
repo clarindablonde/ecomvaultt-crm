@@ -164,6 +164,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       label: 'SYSTEM',
       items: [
         { id: 'admin', href: '/admin', label: 'Administration', icon: <Shield size={16} /> },
+        { id: 'audit', href: '/audit', label: 'Audit & Backup', icon: <BookOpen size={16} /> },
         { id: 'settings', href: '/settings', label: 'Settings', icon: <Settings size={16} /> },
       ],
     },

@@ -65,7 +65,13 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const staffEmail = String(body.staff_email || '').trim().toLowerCase();
+    const rawUserNumber = String(body.staff_user_number || '')
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, '');
+    const rawEmail = String(body.staff_email || '').trim().toLowerCase();
+    const staffEmail =
+      rawEmail || (rawUserNumber ? `${rawUserNumber.toLowerCase()}@staff.ecomvaultt.app` : '');
     const staffPassword = String(body.staff_password || '').trim();
     const staffFullName = String(body.staff_full_name || '').trim();
     const staffRole = String(body.staff_role || 'representative') as UserRole;
@@ -73,7 +79,7 @@ export async function POST(req: NextRequest) {
 
     if (!staffEmail || !staffPassword || !staffFullName) {
       return NextResponse.json(
-        { success: false, error: 'Email, full name, and temporary password are required.' },
+        { success: false, error: 'User number (or email), full name, and temporary password are required.' },
         { status: 400 }
       );
     }
@@ -110,6 +116,8 @@ export async function POST(req: NextRequest) {
     const now = new Date().toISOString();
     await adminDb.collection('profiles').doc(userRecord.uid).set({
       full_name: staffFullName,
+      user_number: rawUserNumber || '',
+      email: staffEmail,
       role: staffRole,
       avatar_code: staffFullName.substring(0, 2).toUpperCase() || 'ST',
       avatar_color: 'a1',
@@ -120,10 +128,21 @@ export async function POST(req: NextRequest) {
       updated_at: now,
     });
 
+    await adminDb.collection('audit_logs').add({
+      action: 'staff.created',
+      entity_type: 'staff',
+      entity_id: userRecord.uid,
+      details: `Provisioned ${staffFullName} (${rawUserNumber || staffEmail}) as ${staffRole}`,
+      user_id: caller.uid,
+      user_name: 'Super Admin',
+      created_at: now,
+    });
+
     return NextResponse.json(
       {
         success: true,
         user_id: userRecord.uid,
+        user_number: rawUserNumber || null,
         email: staffEmail,
         temporary_password: staffPassword,
       },

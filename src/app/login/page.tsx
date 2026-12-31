@@ -23,7 +23,10 @@ export default function LoginPage() {
     setLoading(true);
     setStatusMsg(null);
 
-    const targetEmail = email.trim().toLowerCase();
+    const rawIdentifier = email.trim().toLowerCase();
+    const targetEmail = rawIdentifier.includes('@')
+      ? rawIdentifier
+      : `${rawIdentifier.replace(/\s+/g, '')}@staff.ecomvaultt.app`;
 
     try {
       const auth = getFirebaseAuth();
@@ -203,17 +206,17 @@ export default function LoginPage() {
           <div className="field">
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Mail size={13} color="var(--t3)" />
-              <span>Work Email Address</span>
+              <span>User Number or Work Email</span>
             </label>
             <div style={{ position: 'relative' }}>
               <input
                 className="inp"
-                type="email"
+                type="text"
                 required
-                autoComplete="email"
+                autoComplete="username"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@clarindablonde.com"
+                placeholder="e.g. CB002 or admin@ecomvaultt.africa"
                 style={{ height: '42px', fontSize: '13.5px' }}
               />
             </div>
@@ -297,7 +300,7 @@ export default function LoginPage() {
         >
           <ShieldCheck size={16} color="var(--green)" style={{ flexShrink: 0, marginTop: '2px' }} />
           <p style={{ fontSize: '11.5px', color: 'var(--t3)', lineHeight: 1.45, margin: 0 }}>
-            <b style={{ color: 'var(--t2)' }}>Single Enterprise Sign-In:</b> All roles (Super Admin, Inventory Managers, Sales Representatives, and Dispatchers) sign in here. Role permissions are loaded automatically.
+            <b style={{ color: 'var(--t2)' }}>Staff & Owner Sign-In:</b> Staff can sign in with their assigned User Number (e.g. <code>CB002</code>); Owners & Admins can use their email. Role permissions load automatically.
           </p>
         </div>
       </div>
