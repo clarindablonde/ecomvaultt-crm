@@ -95,7 +95,23 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Growth, team discussion, knowledge base & HR
+    // Growth, follow-ups, web orders, ad spend, team discussion, knowledge base & HR
+    match /web_orders/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /saved_messages/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /follow_ups/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /ad_spend/{docId} {
+      allow read, write: if isSignedIn();
+    }
+
     match /marketing_campaigns/{docId} {
       allow read, write: if isSignedIn();
     }

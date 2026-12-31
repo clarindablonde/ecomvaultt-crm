@@ -31,6 +31,9 @@ import {
   LogOut,
   Hexagon,
   X,
+  PhoneCall,
+  RefreshCw,
+  TrendingUp,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -120,6 +123,8 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           pillColor: 'red',
         },
         { id: 'customers', href: '/customers', label: 'Customers', icon: <Users size={16} /> },
+        { id: 'followup', href: '/followup', label: 'Follow Up', icon: <PhoneCall size={16} /> },
+        { id: 'reorder', href: '/reorder', label: 'Reorder Engine', icon: <RefreshCw size={16} /> },
         { id: 'products', href: '/products', label: 'Products', icon: <Tag size={16} /> },
       ],
     },
@@ -136,6 +141,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
       items: [
         { id: 'payments', href: '/payments', label: 'Payments', icon: <CreditCard size={16} /> },
         { id: 'expenses', href: '/expenses', label: 'Expenses', icon: <Receipt size={16} /> },
+        { id: 'adspend', href: '/adspend', label: 'Ad Spend & ROAS', icon: <TrendingUp size={16} /> },
       ],
     },
     {

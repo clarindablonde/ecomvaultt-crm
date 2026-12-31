@@ -1,7 +1,18 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { collection, doc, onSnapshot, orderBy, query, updateDoc } from 'firebase/firestore';
+import {
+  addDoc,
+  collection,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { getFirebaseDb } from '@/lib/firebase/client';
 import {
   enrichOrders,
@@ -12,6 +23,7 @@ import {
 import {
   getCompanySettings,
   printOrderReceipt,
+  reserveOrderStock,
   syncOrderStockOnStatusChange,
 } from '@/lib/firebase/operations';
 import {
@@ -21,6 +33,7 @@ import {
   Order,
   OrderStatus,
   Warehouse,
+  WebOrderSubmission,
 } from '@/types/database';
 import { CreateOrderModal } from './CreateOrderModal';
 import { OrderDetailModal } from './OrderDetailModal';
@@ -42,15 +55,22 @@ import {
   Eye,
   Printer,
   AlertTriangle,
+  Globe,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 export function OrdersView() {
   const { profile } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
+  const [webOrders, setWebOrders] = useState<WebOrderSubmission[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [settings, setSettings] = useState<CompanySettings>(DEFAULT_COMPANY_SETTINGS);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'all' | 'kanban'>('kanban');
+  const [activeTab, setActiveTab] = useState<'all' | 'kanban' | 'web_inbox'>('kanban');
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [convertingId, setConvertingId] = useState<string | null>(null);
   const [filterCity, setFilterCity] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -97,15 +117,23 @@ export function OrdersView() {
       collection(db, 'warehouses'),
       (snap) => {
         latestWarehouses = snapshotToArray<Warehouse>(snap);
+        setWarehouses(latestWarehouses);
         syncJoined();
       },
       (err) => console.error('Error loading warehouses for orders:', err)
+    );
+
+    const unsubWebOrders = onSnapshot(
+      query(collection(db, 'web_orders'), orderBy('created_at', 'desc')),
+      (snap) => setWebOrders(snapshotToArray<WebOrderSubmission>(snap)),
+      (err) => console.error('Error loading web orders:', err)
     );
 
     return () => {
       unsubOrders();
       unsubCustomers();
       unsubWarehouses();
+      unsubWebOrders();
     };
   }, []);
 
@@ -152,6 +180,118 @@ export function OrdersView() {
   };
 
   const selectedOrder = selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null;
+  const pendingWebOrders = webOrders.filter((w) => w.status === 'pending_review');
+
+  const handleCopyOrderFormLink = () => {
+    const link = `${window.location.origin}/order`;
+    navigator.clipboard?.writeText(link);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2500);
+  };
+
+  const handleConvertWebOrder = async (wo: WebOrderSubmission) => {
+    setConvertingId(wo.id);
+    try {
+      const db = getFirebaseDb();
+      const now = new Date().toISOString();
+      const cleanPhone = wo.phone_number.trim();
+
+      let customerId: string;
+      const existingSnap = await getDocs(
+        query(collection(db, 'customers'), where('phone_number', '==', cleanPhone), limit(1))
+      );
+
+      if (!existingSnap.empty) {
+        customerId = existingSnap.docs[0].id;
+      } else {
+        const custRef = await addDoc(collection(db, 'customers'), {
+          full_name: wo.customer_name,
+          phone_number: cleanPhone,
+          delivery_address: wo.delivery_address,
+          city: wo.delivery_city,
+          state: wo.delivery_state || wo.delivery_city,
+          source_channel: 'website_form',
+          health_score: 85,
+          tags: ['new_customer', 'website_lead'],
+          lifetime_orders: 0,
+          lifetime_spend: 0,
+          created_at: now,
+          updated_at: now,
+        });
+        customerId = custRef.id;
+      }
+
+      const defaultWhId = warehouses[0]?.id || '';
+      const subtotal = Number(wo.total_amount) || (Number(wo.unit_price) || 0) * (wo.quantity || 1);
+      const deliveryFee = Number(settings.default_delivery_fee) || 0;
+      const totalAmount = subtotal + deliveryFee;
+      const orderCode = `${settings.order_prefix || 'CB-'}${Math.floor(1000 + Math.random() * 9000)}`;
+
+      const items = [
+        {
+          product_id: wo.product_id || '',
+          product_title: wo.product_name,
+          quantity: wo.quantity || 1,
+          unit_price: Number(wo.unit_price) || 0,
+          total_price: subtotal,
+        },
+      ];
+
+      if (defaultWhId && wo.product_id) {
+        await reserveOrderStock(defaultWhId, items, settings.allow_negative_stock);
+      }
+
+      const orderRef = await addDoc(collection(db, 'orders'), {
+        order_code: orderCode,
+        customer_id: customerId,
+        assigned_rep_id: profile?.id || '',
+        assigned_rep_name: profile?.full_name || 'Staff',
+        warehouse_id: defaultWhId,
+        status: 'awaiting_dispatch',
+        payment_method: 'cod_cash',
+        payment_status: 'pending',
+        source_channel: 'website_form',
+        subtotal,
+        discount_amount: 0,
+        delivery_fee: deliveryFee,
+        total_amount: totalAmount,
+        amount_paid: 0,
+        balance_due: totalAmount,
+        items,
+        stock_reserved: Boolean(defaultWhId && wo.product_id),
+        stock_deducted: false,
+        delivery_address: wo.delivery_address,
+        delivery_city: wo.delivery_city,
+        delivery_state: wo.delivery_state || wo.delivery_city,
+        notes: wo.notes || '',
+        history: [
+          {
+            action: 'web_order_converted',
+            details: `Imported from Website Order Form by ${profile?.full_name || 'Staff'}`,
+            by: profile?.full_name || 'Staff',
+            at: now,
+          },
+        ],
+        created_at: now,
+        updated_at: now,
+      });
+
+      await updateDoc(doc(db, 'web_orders', wo.id), {
+        status: 'converted',
+        converted_order_id: orderRef.id,
+        converted_order_code: orderCode,
+      });
+    } catch (err: any) {
+      alert(err.message || 'Could not convert web order.');
+    } finally {
+      setConvertingId(null);
+    }
+  };
+
+  const handleDismissWebOrder = async (woId: string) => {
+    const db = getFirebaseDb();
+    await updateDoc(doc(db, 'web_orders', woId), { status: 'dismissed' });
+  };
 
   const filteredOrders = orders.filter((o) => {
     const matchesCity =
@@ -204,7 +344,19 @@ export function OrdersView() {
               <List size={13} />
               <span>Table</span>
             </button>
+            <button
+              className={activeTab === 'web_inbox' ? 'on' : ''}
+              onClick={() => setActiveTab('web_inbox')}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <Globe size={13} />
+              <span>Web Form Inbox ({pendingWebOrders.length})</span>
+            </button>
           </div>
+          <button className="btn btn-sec" onClick={handleCopyOrderFormLink} title="Copy public /order form URL">
+            {copiedLink ? <Check size={14} color="var(--green)" /> : <Copy size={14} />}
+            <span>{copiedLink ? 'Form Link Copied' : 'Order Form Link'}</span>
+          </button>
           <button className="btn btn-pri" onClick={() => setIsModalOpen(true)}>
             <Plus size={15} />
             <span>Create Order</span>
@@ -605,6 +757,105 @@ export function OrdersView() {
                           </button>
                         )}
                       </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Web Form Inbox Tab */}
+      {activeTab === 'web_inbox' && (
+        <div className="tbl-wrap">
+          <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <b style={{ fontSize: '14px' }}>Website Order Form Inbox</b>
+              <span style={{ fontSize: '12px', color: 'var(--t3)', marginLeft: '10px' }}>
+                Share <code>/order</code> or POST JSON to <code>/api/web-orders</code>
+              </span>
+            </div>
+            <a href="/order" target="_blank" rel="noreferrer" className="btn btn-sec btn-sm">
+              <Globe size={13} /> Open Public Form ↗
+            </a>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Product & Qty</th>
+                <th>Delivery Location</th>
+                <th>Status</th>
+                <th>Received</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {webOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: 'center', padding: '36px', color: 'var(--t3)' }}>
+                    No website form submissions yet. Click <b>Open Public Form ↗</b> to test your hosted order form!
+                  </td>
+                </tr>
+              ) : (
+                webOrders.map((wo) => (
+                  <tr key={wo.id}>
+                    <td>
+                      <b>{wo.customer_name}</b>
+                      <div style={{ fontSize: '11px', color: 'var(--t3)' }}>{wo.phone_number}</div>
+                    </td>
+                    <td>
+                      <b>{wo.product_name}</b> × {wo.quantity}
+                      {wo.needs_review && (
+                        <div>
+                          <span className="badge b-gold" style={{ fontSize: '10px', marginTop: '3px' }}>
+                            Needs Review (Unmatched SKU)
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                    <td style={{ fontSize: '12px' }}>
+                      {wo.delivery_city}
+                      <div style={{ fontSize: '11px', color: 'var(--t3)' }}>{wo.delivery_address}</div>
+                    </td>
+                    <td>
+                      <span
+                        className={`badge ${
+                          wo.status === 'converted'
+                            ? 'b-green'
+                            : wo.status === 'dismissed'
+                            ? 'b-red'
+                            : 'b-blue'
+                        }`}
+                      >
+                        {wo.status === 'converted'
+                          ? `Converted (${wo.converted_order_code || 'Order'})`
+                          : wo.status.replace(/_/g, ' ')}
+                      </span>
+                    </td>
+                    <td className="mono" style={{ fontSize: '11.5px', color: 'var(--t3)' }}>
+                      {new Date(wo.created_at).toLocaleString()}
+                    </td>
+                    <td>
+                      {wo.status === 'pending_review' && (
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            className="btn btn-pri btn-sm"
+                            disabled={convertingId === wo.id}
+                            onClick={() => handleConvertWebOrder(wo)}
+                          >
+                            {convertingId === wo.id ? 'Converting…' : 'Convert to Order →'}
+                          </button>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => handleDismissWebOrder(wo.id)}
+                            style={{ color: 'var(--red)' }}
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))

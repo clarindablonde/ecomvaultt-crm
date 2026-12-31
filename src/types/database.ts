@@ -186,6 +186,8 @@ export interface Customer {
   lifetime_orders: number;
   lifetime_spend: number;
   last_purchase_date?: string;
+  call_attempts?: number;
+  call_status?: 'new' | 'not_picking' | 'not_ready' | 'postponed' | 'confirmed' | 'delivered';
   notes?: string;
   created_at?: string;
   updated_at?: string;
@@ -271,6 +273,8 @@ export interface CompanySettings {
   order_prefix: string;
   default_delivery_fee: number;
   default_reorder_threshold: number;
+  reorder_reminder_days?: number;
+  auto_import_web_orders?: boolean;
   allow_negative_stock: boolean;
   whatsapp_verify_token: string;
   whatsapp_business_phone: string;
@@ -297,6 +301,8 @@ export const DEFAULT_COMPANY_SETTINGS: CompanySettings = {
   order_prefix: 'CB-',
   default_delivery_fee: 2500,
   default_reorder_threshold: 20,
+  reorder_reminder_days: 30,
+  auto_import_web_orders: false,
   allow_negative_stock: false,
   whatsapp_verify_token: 'ecomvaultt_cb_secret_token_live',
   whatsapp_business_phone: '+234 800 000 0000',
@@ -347,9 +353,80 @@ export interface Expense {
   warehouse_id?: string;
   status: 'pending' | 'approved' | 'rejected' | string;
   recorded_by?: string;
+  approved_by?: string;
+  approved_at?: string;
+  vendor?: string;
+  receipt_photos?: string[];
   expense_date?: string;
   notes?: string;
   created_at?: string;
+}
+
+export interface WebOrderSubmission {
+  id: string;
+  customer_name: string;
+  phone_number: string;
+  delivery_address: string;
+  delivery_city: string;
+  delivery_state?: string;
+  product_id?: string;
+  product_name: string;
+  quantity: number;
+  unit_price?: number;
+  total_amount?: number;
+  notes?: string;
+  source?: string;
+  status: 'pending_review' | 'converted' | 'dismissed';
+  needs_review?: boolean;
+  converted_order_id?: string;
+  converted_order_code?: string;
+  created_at: string;
+}
+
+export interface SavedMessageTemplate {
+  id: string;
+  title: string;
+  stage: string;
+  body: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type FollowUpStage =
+  | 'welcome'
+  | 'confirm_order'
+  | 'on_the_way'
+  | 'delivery_day'
+  | 'after_delivery'
+  | 'repurchase_due'
+  | 'completed';
+
+export interface FollowUpItem {
+  id: string;
+  order_id?: string;
+  order_code?: string;
+  customer_id?: string;
+  customer_name: string;
+  phone_number: string;
+  total_amount?: number;
+  stage: FollowUpStage;
+  remind_at?: string;
+  note?: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface AdSpendEntry {
+  id: string;
+  spend_date: string;
+  platform: 'Facebook / Instagram' | 'TikTok' | 'Google' | 'Influencer' | 'Other' | string;
+  campaign_name: string;
+  amount: number;
+  reported_orders?: number;
+  notes?: string;
+  recorded_by?: string;
+  created_at: string;
 }
 
 export interface MarketingCampaign {

@@ -9,8 +9,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
 
-  // Do not show Sidebar or Topbar on the login page
-  if (pathname === '/login') {
+  // Do not show Sidebar or Topbar on public/auth pages
+  if (pathname === '/login' || pathname === '/order' || pathname?.startsWith('/order/')) {
     return <main>{children}</main>;
   }
 

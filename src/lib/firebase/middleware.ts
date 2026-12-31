@@ -8,12 +8,13 @@ export async function updateSession(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const isLoginPage = pathname.startsWith('/login');
+  const isPublicPage = pathname === '/order' || pathname.startsWith('/order/');
   const isPublicAsset =
     pathname.startsWith('/_next') ||
     pathname.startsWith('/api') ||
     pathname.includes('.');
 
-  if (!isPublicAsset) {
+  if (!isPublicAsset && !isPublicPage) {
     if (!hasSession && !isLoginPage) {
       const url = request.nextUrl.clone();
       url.pathname = '/login';

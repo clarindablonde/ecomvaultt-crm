@@ -1,39 +1,51 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { addDoc, collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import {
+  addDoc,
+  collection,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+} from 'firebase/firestore';
 import { getFirebaseDb } from '@/lib/firebase/client';
 import { snapshotToArray } from '@/lib/firebase/firestore';
+import { compressImageToDataUrl } from '@/lib/image';
 import { useAuth } from '@/context/AuthContext';
 import { Expense } from '@/types/database';
 import {
-  Receipt,
   DollarSign,
-  TrendingUp,
   Plus,
   Search,
-  Filter,
-  Truck,
-  Package,
-  Megaphone,
   CheckCircle2,
-  Calendar,
+  XCircle,
+  Clock,
+  Upload,
+  Image as ImageIcon,
   X,
 } from 'lucide-react';
 
 export default function ExpensesPage() {
+  const { profile, isSuperAdmin } = useAuth();
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const { profile } = useAuth();
+  const [lightboxPhotos, setLightboxPhotos] = useState<string[] | null>(null);
 
   // Form state
   const [formCategory, setFormCategory] = useState<string>('logistics');
   const [formDesc, setFormDesc] = useState('');
+  const [formVendor, setFormVendor] = useState('');
   const [formAmount, setFormAmount] = useState('');
-  const [formMethod, setFormMethod] = useState('Zenith Corporate Transfer');
+  const [formMethod, setFormMethod] = useState('Bank Transfer');
+  const [formDate, setFormDate] = useState(new Date().toISOString().slice(0, 10));
+  const [receiptPhotos, setReceiptPhotos] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     const db = getFirebaseDb();
@@ -55,57 +67,80 @@ export default function ExpensesPage() {
     };
   }, []);
 
-  const totalOpex = expenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
-  const logisticsTotal = expenses
-    .filter((e) => e.category === 'logistics' || e.category === 'dispatch_fuel_repairs')
-    .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const packagingTotal = expenses
-    .filter((e) => e.category === 'packaging')
-    .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const marketingTotal = expenses
-    .filter((e) => e.category === 'marketing' || e.category === 'advertising')
-    .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+  const approvedExpenses = expenses.filter((e) => e.status === 'approved');
+  const pendingExpenses = expenses.filter((e) => e.status === 'pending');
+  const rejectedExpenses = expenses.filter((e) => e.status === 'rejected');
+
+  const totalApproved = approvedExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const totalPending = pendingExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const totalAll = expenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
 
   const filteredExpenses = expenses.filter((item) => {
+    const matchesStatus = statusFilter === 'all' || item.status === statusFilter;
     const matchesCat = categoryFilter === 'all' || item.category === categoryFilter;
     const matchesSearch =
       searchQuery === '' ||
       (item.code && item.code.toLowerCase().includes(searchQuery.toLowerCase())) ||
       item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (item.vendor && item.vendor.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (item.recorded_by && item.recorded_by.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesCat && matchesSearch;
+    return matchesStatus && matchesCat && matchesSearch;
   });
+
+  const handleReceiptUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).slice(0, 4 - receiptPhotos.length);
+    for (const file of files) {
+      try {
+        const dataUrl = await compressImageToDataUrl(file, 720, 0.75);
+        setReceiptPhotos((prev) => (prev.length < 4 ? [...prev, dataUrl] : prev));
+      } catch (err) {
+        console.error('Receipt image compression error:', err);
+      }
+    }
+    e.target.value = '';
+  };
 
   const handleCreateExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formDesc || !formAmount) return;
-
-    const code = `EXP-${Math.floor(1000 + Math.random() * 9000)}`;
-    const newRecord = {
-      code,
-      title: formDesc,
-      category: formCategory,
-      amount: parseFloat(formAmount) || 0,
-      paid_via: formMethod,
-      recorded_by: profile?.full_name || 'Clarinda O.',
-      status: 'approved',
-    };
+    setSaving(true);
 
     try {
       const db = getFirebaseDb();
       const now = new Date().toISOString();
+      const code = `EXP-${Math.floor(1000 + Math.random() * 9000)}`;
+
       await addDoc(collection(db, 'expenses'), {
-        ...newRecord,
-        expense_date: now,
+        code,
+        title: formDesc.trim(),
+        vendor: formVendor.trim(),
+        category: formCategory,
+        amount: Math.max(0, parseFloat(formAmount) || 0),
+        paid_via: formMethod,
+        recorded_by: profile?.full_name || 'Staff',
+        status: 'pending',
+        receipt_photos: receiptPhotos,
+        expense_date: formDate || now.slice(0, 10),
         created_at: now,
       });
-    } catch {
-      setExpenses([{ id: Date.now().toString(), ...newRecord, created_at: new Date().toISOString() }, ...expenses]);
-    }
 
-    setFormDesc('');
-    setFormAmount('');
-    setIsModalOpen(false);
+      setFormDesc('');
+      setFormVendor('');
+      setFormAmount('');
+      setReceiptPhotos([]);
+      setIsModalOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReviewExpense = async (expenseId: string, nextStatus: 'approved' | 'rejected') => {
+    const db = getFirebaseDb();
+    await updateDoc(doc(db, 'expenses', expenseId), {
+      status: nextStatus,
+      approved_by: profile?.full_name || 'Super Admin',
+      approved_at: new Date().toISOString(),
+    });
   };
 
   return (
@@ -113,10 +148,12 @@ export default function ExpensesPage() {
       <div className="phead">
         <div>
           <div className="crumb">
-            <b>FINANCE</b> · Operational Expenses
+            <b>FINANCE</b> · Operational Expenses & Approvals
           </div>
-          <h1>Expenses & Disbursement Ledger</h1>
-          <p>Live database ledger of operational overhead, rider logistics stipends, packaging supplies, and ad spend.</p>
+          <h1>Expenses & Disbursement Approval Ledger</h1>
+          <p>
+            Submit expenses with receipt proofs. Only <b>Approved</b> expenses count toward realized OPEX and Net Profit.
+          </p>
         </div>
         <button className="btn btn-pri" onClick={() => setIsModalOpen(true)}>
           <Plus size={15} />
@@ -125,172 +162,195 @@ export default function ExpensesPage() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid g4" style={{ marginBottom: '24px' }}>
+      <div className="grid g4" style={{ marginBottom: '22px' }}>
+        <div className="card kpi green lift">
+          <div className="lbl">
+            <span>Approved OPEX</span>
+            <CheckCircle2 size={14} color="var(--green)" />
+          </div>
+          <div className="val">₦{totalApproved.toLocaleString()}</div>
+          <span className="chg up">{approvedExpenses.length} approved disbursements</span>
+        </div>
+
+        <div className="card kpi gold lift">
+          <div className="lbl">
+            <span>Awaiting Approval</span>
+            <Clock size={14} color="var(--gold)" />
+          </div>
+          <div className="val">₦{totalPending.toLocaleString()}</div>
+          <span className="chg dn">{pendingExpenses.length} pending review</span>
+        </div>
+
         <div className="card kpi lift">
           <div className="lbl">
-            <span>Total Operational OPEX</span>
+            <span>Total Submitted</span>
             <DollarSign size={14} color="var(--blue)" />
           </div>
-          <div className="val">₦{totalOpex.toLocaleString()}</div>
-          <span className="chg dn">{expenses.length} recorded disbursements</span>
+          <div className="val">₦{totalAll.toLocaleString()}</div>
+          <span className="chg">{expenses.length} total entries</span>
         </div>
 
-        <div className="card kpi lift">
+        <div className="card kpi red lift">
           <div className="lbl">
-            <span>Rider Logistics & Fuel</span>
-            <Truck size={14} color="var(--gold)" />
+            <span>Rejected</span>
+            <XCircle size={14} color="var(--red)" />
           </div>
-          <div className="val">₦{logisticsTotal.toLocaleString()}</div>
-          <span className="chg up">Fleet mobility costs</span>
-        </div>
-
-        <div className="card kpi lift">
-          <div className="lbl">
-            <span>Packaging & Cartons</span>
-            <Package size={14} color="var(--purple)" />
-          </div>
-          <div className="val">₦{packagingTotal.toLocaleString()}</div>
-          <span className="chg up">Fulfillment supplies</span>
-        </div>
-
-        <div className="card kpi lift">
-          <div className="lbl">
-            <span>Marketing & Ad Spend</span>
-            <Megaphone size={14} color="var(--green)" />
-          </div>
-          <div className="val">₦{marketingTotal.toLocaleString()}</div>
-          <span className="chg up">WhatsApp Click-to-Chat</span>
+          <div className="val">{rejectedExpenses.length}</div>
+          <span className="chg">Excluded from profit</span>
         </div>
       </div>
 
-      {/* Filters and Controls */}
+      {/* Filters */}
       <div
         style={{
           display: 'flex',
-          gap: '12px',
-          alignItems: 'center',
           justifyContent: 'space-between',
-          marginBottom: '20px',
-          background: 'var(--card)',
-          padding: '12px 16px',
-          borderRadius: 'var(--r-lg)',
-          border: '1px solid var(--border)',
+          alignItems: 'center',
+          gap: '12px',
           flexWrap: 'wrap',
+          marginBottom: '18px',
         }}
       >
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--t3)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <Filter size={13} /> Category:
-          </span>
-          <button
-            className={`btn btn-sm ${categoryFilter === 'all' ? 'btn-pri' : 'btn-ghost'}`}
-            onClick={() => setCategoryFilter('all')}
-          >
-            All Categories ({expenses.length})
+        <div className="tabs">
+          <button className={statusFilter === 'all' ? 'on' : ''} onClick={() => setStatusFilter('all')}>
+            All ({expenses.length})
           </button>
-          <button
-            className={`btn btn-sm ${categoryFilter === 'logistics' ? 'btn-pri' : 'btn-ghost'}`}
-            onClick={() => setCategoryFilter('logistics')}
-          >
-            Logistics & Fuel
+          <button className={statusFilter === 'pending' ? 'on' : ''} onClick={() => setStatusFilter('pending')}>
+            Pending ({pendingExpenses.length})
           </button>
-          <button
-            className={`btn btn-sm ${categoryFilter === 'packaging' ? 'btn-pri' : 'btn-ghost'}`}
-            onClick={() => setCategoryFilter('packaging')}
-          >
-            Packaging
+          <button className={statusFilter === 'approved' ? 'on' : ''} onClick={() => setStatusFilter('approved')}>
+            Approved ({approvedExpenses.length})
           </button>
-          <button
-            className={`btn btn-sm ${categoryFilter === 'marketing' ? 'btn-pri' : 'btn-ghost'}`}
-            onClick={() => setCategoryFilter('marketing')}
-          >
-            Marketing
-          </button>
-          <button
-            className={`btn btn-sm ${categoryFilter === 'warehousing' ? 'btn-pri' : 'btn-ghost'}`}
-            onClick={() => setCategoryFilter('warehousing')}
-          >
-            Warehousing
+          <button className={statusFilter === 'rejected' ? 'on' : ''} onClick={() => setStatusFilter('rejected')}>
+            Rejected ({rejectedExpenses.length})
           </button>
         </div>
 
-        <div style={{ position: 'relative', width: '280px' }}>
-          <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--t3)' }} />
-          <input
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
             className="inp"
-            placeholder="Search expense, description…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ paddingLeft: '32px', height: '34px', fontSize: '12.5px', borderRadius: '8px', width: '100%' }}
-          />
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            style={{ width: '160px', height: '36px', fontSize: '12.5px' }}
+          >
+            <option value="all">All Categories</option>
+            <option value="logistics">Logistics / Riders</option>
+            <option value="packaging">Packaging</option>
+            <option value="marketing">Marketing</option>
+            <option value="warehousing">Warehousing</option>
+            <option value="utilities">Utilities / Office</option>
+            <option value="salaries">Salaries / Commission</option>
+          </select>
+
+          <div style={{ position: 'relative', width: '220px' }}>
+            <Search
+              size={14}
+              style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--t3)' }}
+            />
+            <input
+              className="inp"
+              placeholder="Search expenses…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{ paddingLeft: '30px', height: '36px', fontSize: '12.5px' }}
+            />
+          </div>
         </div>
       </div>
 
-      {/* Expense Ledger Table */}
+      {/* Expenses Table */}
       <div className="tbl-wrap">
         <table>
           <thead>
             <tr>
-              <th>Expense Code</th>
-              <th>Date</th>
+              <th>Code & Title</th>
               <th>Category</th>
-              <th>Description</th>
-              <th>Payment Method</th>
-              <th>Recorded By</th>
               <th>Amount</th>
+              <th>Proof</th>
               <th>Status</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '32px', color: 'var(--t3)' }}>
-                  Loading database records…
+                <td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: 'var(--t3)' }}>
+                  Loading expenses…
                 </td>
               </tr>
             ) : filteredExpenses.length === 0 ? (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '32px', color: 'var(--t3)' }}>
-                  No expense records found.
+                <td colSpan={6} style={{ textAlign: 'center', padding: '36px', color: 'var(--t3)' }}>
+                  No expenses match this filter. Click <b>Record Expense</b> to submit a disbursement.
                 </td>
               </tr>
             ) : (
-              filteredExpenses.map((e) => (
-                <tr key={e.id}>
-                  <td className="mono">
-                    <b style={{ color: 'var(--blue)' }}>{e.code || 'EXP'}</b>
+              filteredExpenses.map((item) => (
+                <tr key={item.id}>
+                  <td>
+                    <b style={{ color: 'var(--t1)' }}>{item.title}</b>
+                    <div style={{ fontSize: '11.5px', color: 'var(--t3)', marginTop: '2px' }}>
+                      <span className="mono">{item.code}</span> · {item.paid_via || 'Transfer'}
+                      {item.vendor ? ` · Paid to: ${item.vendor}` : ''} · By {item.recorded_by || 'Staff'}
+                    </div>
                   </td>
-                  <td style={{ fontSize: '12px', color: 'var(--t3)' }}>
-                    {e.created_at ? new Date(e.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Today'}
+                  <td>
+                    <span className="badge b-blue" style={{ textTransform: 'capitalize' }}>
+                      {item.category}
+                    </span>
+                  </td>
+                  <td className="mono">
+                    <b>₦{Number(item.amount).toLocaleString()}</b>
+                  </td>
+                  <td>
+                    {item.receipt_photos && item.receipt_photos.length > 0 ? (
+                      <button
+                        className="btn btn-sec btn-sm"
+                        onClick={() => setLightboxPhotos(item.receipt_photos || null)}
+                      >
+                        <ImageIcon size={12} /> {item.receipt_photos.length} photo
+                        {item.receipt_photos.length > 1 ? 's' : ''}
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: '11.5px', color: 'var(--t3)' }}>None</span>
+                    )}
                   </td>
                   <td>
                     <span
                       className={`badge ${
-                        e.category === 'logistics' || e.category === 'dispatch_fuel_repairs'
-                          ? 'b-gold'
-                          : e.category === 'marketing' || e.category === 'advertising'
+                        item.status === 'approved'
                           ? 'b-green'
-                          : e.category === 'packaging'
-                          ? 'b-purple'
-                          : 'b-blue'
+                          : item.status === 'rejected'
+                          ? 'b-red'
+                          : 'b-gold'
                       }`}
-                      style={{ textTransform: 'capitalize' }}
                     >
-                      {e.category.replace(/_/g, ' ')}
+                      {item.status}
                     </span>
                   </td>
                   <td>
-                    <b style={{ color: 'var(--t1)' }}>{e.title}</b>
-                  </td>
-                  <td style={{ fontSize: '12.5px', color: 'var(--t2)' }}>{e.paid_via || 'Bank Transfer'}</td>
-                  <td style={{ fontSize: '12.5px', color: 'var(--t2)' }}>{e.recorded_by || 'Staff'}</td>
-                  <td className="mono">
-                    <b style={{ color: 'var(--red)', fontSize: '13.5px' }}>-₦{Number(e.amount).toLocaleString()}</b>
-                  </td>
-                  <td>
-                    <span className="badge b-green">
-                      <CheckCircle2 size={11} /> Approved
-                    </span>
+                    {item.status === 'pending' && isSuperAdmin ? (
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          className="btn btn-pri btn-sm"
+                          style={{ background: 'var(--green)', borderColor: 'var(--green)' }}
+                          onClick={() => handleReviewExpense(item.id, 'approved')}
+                        >
+                          <CheckCircle2 size={12} /> Approve
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          style={{ color: 'var(--red)' }}
+                          onClick={() => handleReviewExpense(item.id, 'rejected')}
+                        >
+                          <XCircle size={12} /> Reject
+                        </button>
+                      </div>
+                    ) : (
+                      <span style={{ fontSize: '11.5px', color: 'var(--t3)' }}>
+                        {item.approved_by ? `Reviewed by ${item.approved_by}` : '—'}
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))
@@ -305,105 +365,200 @@ export default function ExpensesPage() {
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(0, 0, 0, 0.65)',
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            backdropFilter: 'blur(6px)',
+            zIndex: 100,
             display: 'grid',
             placeItems: 'center',
-            zIndex: 100,
             padding: '20px',
-            backdropFilter: 'blur(4px)',
+          }}
+        >
+          <div
+            className="card modal-card"
+            style={{ width: '100%', maxWidth: '520px', maxHeight: '90vh', overflowY: 'auto', background: 'var(--card)' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <div>
+                <h2 style={{ fontSize: '18px', fontWeight: 800 }}>Record Operational Expense</h2>
+                <p style={{ fontSize: '12px', color: 'var(--t3)' }}>
+                  Submitted expenses enter Pending Approval until reviewed by Super Admin.
+                </p>
+              </div>
+              <button className="icon-btn" onClick={() => setIsModalOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateExpense} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="field">
+                <label>Description / Title *</label>
+                <input
+                  className="inp"
+                  required
+                  value={formDesc}
+                  onChange={(e) => setFormDesc(e.target.value)}
+                  placeholder="e.g. Dispatch Rider Fuel & Maintenance"
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div className="field">
+                  <label>Category</label>
+                  <select className="inp" value={formCategory} onChange={(e) => setFormCategory(e.target.value)}>
+                    <option value="logistics">Logistics / Riders</option>
+                    <option value="packaging">Packaging</option>
+                    <option value="marketing">Marketing</option>
+                    <option value="warehousing">Warehousing</option>
+                    <option value="utilities">Utilities / Office</option>
+                    <option value="salaries">Salaries / Commission</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Amount (₦) *</label>
+                  <input
+                    className="inp mono"
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={formAmount}
+                    onChange={(e) => setFormAmount(e.target.value)}
+                    placeholder="25000"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                <div className="field">
+                  <label>Paid Via</label>
+                  <select className="inp" value={formMethod} onChange={(e) => setFormMethod(e.target.value)}>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Cash">Cash / Petty Cash</option>
+                    <option value="POS / Card">POS / Card</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Vendor / Paid To</label>
+                  <input
+                    className="inp"
+                    value={formVendor}
+                    onChange={(e) => setFormVendor(e.target.value)}
+                    placeholder="Optional"
+                  />
+                </div>
+                <div className="field">
+                  <label>Expense Date</label>
+                  <input
+                    className="inp"
+                    type="date"
+                    value={formDate}
+                    onChange={(e) => setFormDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* Receipt Photos Upload (up to 4) */}
+              <div className="field">
+                <label>Proof of Payment / Receipts (Up to 4 photos)</label>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {receiptPhotos.map((src, idx) => (
+                    <div key={idx} style={{ position: 'relative' }}>
+                      <img
+                        src={src}
+                        alt={`Receipt ${idx + 1}`}
+                        style={{
+                          width: '56px',
+                          height: '56px',
+                          borderRadius: '8px',
+                          objectFit: 'cover',
+                          border: '1px solid var(--border)',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setReceiptPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                        style={{
+                          position: 'absolute',
+                          top: '-6px',
+                          right: '-6px',
+                          width: '18px',
+                          height: '18px',
+                          borderRadius: '50%',
+                          background: 'var(--red)',
+                          color: '#fff',
+                          fontSize: '10px',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  {receiptPhotos.length < 4 && (
+                    <label className="btn btn-sec btn-sm" style={{ cursor: 'pointer', gap: '6px' }}>
+                      <Upload size={13} /> Upload Receipt
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleReceiptUpload}
+                        style={{ display: 'none' }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
+                <button type="button" className="btn btn-ghost" onClick={() => setIsModalOpen(false)} style={{ flex: 1 }}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-pri" disabled={saving} style={{ flex: 2, justifyContent: 'center' }}>
+                  {saving ? 'Submitting…' : 'Submit for Approval →'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Receipt Photo Lightbox */}
+      {lightboxPhotos && (
+        <div
+          onClick={() => setLightboxPhotos(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.8)',
+            zIndex: 120,
+            display: 'grid',
+            placeItems: 'center',
+            padding: '24px',
           }}
         >
           <div
             className="card"
-            style={{
-              width: '100%',
-              maxWidth: '480px',
-              padding: '24px',
-              background: 'var(--card-elevated)',
-              boxShadow: 'var(--shadow-lg)',
-            }}
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '720px', width: '100%', maxHeight: '90vh', overflowY: 'auto', background: 'var(--card)' }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: 600 }}>Record Operational Expense in Database</h3>
-              <button className="icon-btn" style={{ width: '28px', height: '28px' }} onClick={() => setIsModalOpen(false)}>
-                <X size={14} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <b>Payment Receipt Proofs ({lightboxPhotos.length})</b>
+              <button className="icon-btn" onClick={() => setLightboxPhotos(null)}>
+                <X size={16} />
               </button>
             </div>
-
-            <form onSubmit={handleCreateExpense} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--t2)', display: 'block', marginBottom: '6px' }}>
-                  Category
-                </label>
-                <select
-                  className="inp"
-                  value={formCategory}
-                  onChange={(e) => setFormCategory(e.target.value)}
-                  style={{ width: '100%' }}
-                >
-                  <option value="logistics">Logistics & Rider Fuel</option>
-                  <option value="packaging">Packaging & Bubble Wrap</option>
-                  <option value="marketing">Marketing & Ad Spend</option>
-                  <option value="warehousing">Warehousing & Utilities</option>
-                  <option value="utilities">Internet, Software & Subscriptions</option>
-                </select>
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--t2)', display: 'block', marginBottom: '6px' }}>
-                  Description / Purpose
-                </label>
-                <input
-                  className="inp"
-                  placeholder="e.g. Fuel stipend for Abuja dispatch riders"
-                  value={formDesc}
-                  onChange={(e) => setFormDesc(e.target.value)}
-                  style={{ width: '100%' }}
-                  required
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              {lightboxPhotos.map((src, i) => (
+                <img
+                  key={i}
+                  src={src}
+                  alt={`Receipt ${i + 1}`}
+                  style={{ width: '100%', borderRadius: '10px', border: '1px solid var(--border)' }}
                 />
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--t2)', display: 'block', marginBottom: '6px' }}>
-                  Amount (₦)
-                </label>
-                <input
-                  type="number"
-                  className="inp"
-                  placeholder="e.g. 50000"
-                  value={formAmount}
-                  onChange={(e) => setFormAmount(e.target.value)}
-                  style={{ width: '100%' }}
-                  required
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--t2)', display: 'block', marginBottom: '6px' }}>
-                  Payment Method
-                </label>
-                <select
-                  className="inp"
-                  value={formMethod}
-                  onChange={(e) => setFormMethod(e.target.value)}
-                  style={{ width: '100%' }}
-                >
-                  <option value="Zenith Corporate Transfer">Zenith Corporate Transfer</option>
-                  <option value="Access Bank OPEX">Access Bank OPEX</option>
-                  <option value="Petty Cash">Petty Cash</option>
-                  <option value="USD Virtual Card">USD Virtual Card (Meta Ads)</option>
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '12px' }}>
-                <button type="button" className="btn btn-ghost" onClick={() => setIsModalOpen(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-pri">
-                  Save to Database
-                </button>
-              </div>
-            </form>
+              ))}
+            </div>
           </div>
         </div>
       )}
